@@ -1,137 +1,146 @@
-# Modelo de Datos Actual - Análisis de Debilidades y Redundancias
+# Fase 1 — Análisis del modelo actual
 
-## Descripción del Sistema
+> Entregable: documento con las debilidades, redundancias y anomalías del modelo de datos actual.
 
-El sistema de gestión de préstamos actual opera con un modelo de datos que fue diseñado rápidamente sin considerar las principios de normalización. Este documento analiza las debilidades estructurales que han causado problemas de consistencia, rendimiento y mantenimiento en la base de datos.
+## 1. Contexto
 
-## Modelo de Datos Actual (No Normalizado)
+El sistema de préstamos registra cada solicitud en **una sola tabla plana**, `loan_application`, de 54 columnas. Esa tabla mezcla datos de siete conceptos distintos:
 
-### Estructura de la Tabla Principal
+| Concepto | Columnas en `loan_application` | Actor dueño del dato |
+|---|---|---|
+| Cliente (identidad y contacto) | `customer_first_name`, `customer_last_name`, `customer_email`, `customer_id_number`, `customer_phone`, `customer_address`, `customer_city`, `customer_country` | Originador |
+| Perfil financiero / laboral | `monthly_income`, `monthly_expenses`, `employment_type`, `company_name`, `job_title`, `years_at_job` | Originador |
+| Solicitud de préstamo | `loan_amount`, `loan_term_months`, `interest_rate`, `loan_purpose`, `loan_status`, `application_date`, `approval_date`, `disbursement_date` | Originador |
+| Resultado antifraude | `fraud_check_status`, `fraud_check_reason`, `fraud_check_score`, `fraud_check_date`, `fraud_check_type` | Motor antifraude |
+| Reporte de buró | `credit_score`, `risk_report_status`, `risk_report_score`, `risk_report_date`, `risk_report_details`, `risk_bureau_name` | Buró de riesgos |
+| Cartera / pagos | `outstanding_balance`, `last_payment_date`, `next_payment_date`, `payment_history`, `monthly_payment`, `total_payment` | Originador |
+| Agente y sucursal | `assigned_agent_id`, `assigned_agent_name`, `assigned_branch` | Operación comercial |
 
-```sql
-CREATE TABLE loan_application (
-    id BIGSERIAL PRIMARY KEY,
-    customer_first_name VARCHAR(100) NOT NULL,
-    customer_last_name VARCHAR(100) NOT NULL,
-    customer_email VARCHAR(255) NOT NULL,
-    customer_id_number VARCHAR(50) NOT NULL,
-    customer_phone VARCHAR(20),
-    customer_address TEXT,
-    customer_city VARCHAR(100),
-    customer_country VARCHAR(100),
-    credit_score INT,
-    monthly_income DECIMAL(15,2),
-    monthly_expenses DECIMAL(15,2),
-    employment_type VARCHAR(50),
-    company_name VARCHAR(200),
-    job_title VARCHAR(100),
-    years_at_job INT,
-    
-    loan_amount DECIMAL(15,2) NOT NULL,
-    loan_term_months INT NOT NULL,
-    interest_rate DECIMAL(5,4) NOT NULL,
-    monthly_payment DECIMAL(15,2),
-    total_payment DECIMAL(15,2),
-    loan_purpose VARCHAR(100),
-    loan_status VARCHAR(50) DEFAULT 'PENDING',
-    application_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    approval_date TIMESTAMP,
-    disbursement_date TIMESTAMP,
-    
-    fraud_check_status VARCHAR(50),
-    fraud_check_reason TEXT,
-    fraud_check_score INT,
-    fraud_check_date TIMESTAMP,
-    fraud_check_type VARCHAR(100),
-    
-    risk_report_status VARCHAR(50),
-    risk_report_score INT,
-    risk_report_date TIMESTAMP,
-    risk_report_details TEXT,
-    risk_bureau_name VARCHAR(100),
-    
-    outstanding_balance DECIMAL(15,2),
-    last_payment_date TIMESTAMP,
-    next_payment_date TIMESTAMP,
-    payment_history TEXT,
-    
-    assigned_agent_id BIGINT,
-    assigned_agent_name VARCHAR(100),
-    assigned_branch VARCHAR(100),
-    
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
+El script con la estructura exacta está en `src/main/resources/db/migration/V1__legacy_loan_application.sql`.
+
+## 2. Dependencias funcionales
+
+La normalización parte de las dependencias funcionales (DF), no de la intuición. Las que se deducen del negocio son:
+
+```
+DF1  id                    → todos los atributos de la fila                (clave primaria)
+DF2  customer_id_number    → customer_first_name, customer_last_name, customer_email,
+                             customer_phone, customer_address, customer_city,
+                             monthly_income, monthly_expenses, employment_type,
+                             company_name, job_title, years_at_job
+DF3  customer_city         → customer_country                            (una ciudad está en un país)
+DF4  assigned_agent_id     → assigned_agent_name, assigned_branch
+DF5  risk_bureau_name      → (datos del buró: código, nombre comercial)
+DF6  (loan_amount, loan_term_months, interest_rate) → monthly_payment, total_payment
+DF7  (loan_amount, pagos realizados)                → outstanding_balance
+DF8  (disbursement_date, pagos realizados)          → next_payment_date
+DF9  risk_report_score     → nivel de riesgo (regla de clasificación)
+DF10 customer_id_number    → credit_score   (el score es del cliente, no de la solicitud)
 ```
 
-## Análisis de Anomalías y Problemas
+## 3. Violaciones de las formas normales
 
-### Anomalía de Inserción
+### 3.1 Primera forma normal (1FN): valores atómicos, sin grupos repetitivos
 
-La tabla actual presenta problemas graves al insertar nuevos registros. Cuando se registra una nueva solicitud de préstamo, los datos del cliente deben repetirse en cada fila incluso si el mismo cliente tiene múltiples solicitudes. Esto consume espacio innecesario y dificulta la validación de datos consistentes.
+| Violación | Evidencia | Consecuencia |
+|---|---|---|
+| `payment_history` es una lista dentro de una celda (`2025-02-10:500;2025-03-10:500`) | Atributo multivaluado | No se puede consultar "pagos de marzo" ni sumar pagos con SQL: hay que parsear texto en la aplicación. Con 1.500 solicitudes por segundo eso es inviable. |
+| `customer_address` en texto libre que mezcla calle, número y barrio | Atributo compuesto | No se puede validar ni indexar. Es aceptable si el negocio nunca consulta por partes (decisión documentada en Fase 2). |
+| Antifraude y buró como **un solo juego de columnas** por solicitud | Grupo repetitivo "aplanado": una solicitud puede tener varias verificaciones en el tiempo, pero solo cabe una | Cada reevaluación **sobrescribe** la anterior y se pierde la historia (ver §4.4). |
 
-Los datos del motor antifraude y del buró de riesgos no pueden existir de forma independiente. Si una solicitud de préstamo está pendiente y no se ha ejecutado ninguna verificación, los campos correspondientes quedan vacíos o con valores nulos, pero no existe forma de almacenar estas verificaciones de manera separada para su reutilización en futuras consultas.
+### 3.2 Segunda forma normal (2FN): sin dependencias parciales de una clave compuesta
 
-### Anomalía de Actualización
+Con la clave subrogada `id`, que es simple, la tabla cumple 2FN **formalmente**: no existe clave compuesta de la cual depender parcialmente.
 
-Los datos del cliente aparecen duplicados en múltiples filas. Cuando un cliente cambia su dirección, teléfono o correo electrónico, es necesario actualizar cada fila que contenga sus datos. Esta redundancia incrementa el riesgo de inconsistencias donde algunos registros reflejan información actualizada y otros mantienen datos antiguos.
+El problema aparece al identificar la **clave natural** de una solicitud: `(customer_id_number, application_date)`. Respecto de esa clave candidata, todos los atributos de DF2 dependen solo de `customer_id_number`, que es *parte* de la clave. Es una dependencia parcial y una violación de 2FN.
 
-La información del agente asignado y la sucursal también se repite en cada solicitud procesada por el mismo agente. Modificar el nombre de una sucursal requiere actualizar todos los registros asociados, consumiendo recursos de la base de datos y aumentando la probabilidad de inconsistencias.
+> **Error común:** concluir "como tiene PK `id`, cumple 2FN y no hay nada que hacer". Una clave subrogada no elimina las dependencias funcionales; solo las esconde. La redundancia sigue ahí.
 
-### Anomalía de Eliminación
+### 3.3 Tercera forma normal (3FN): sin dependencias transitivas
 
-Eliminar una solicitud de préstamo puede resultar en pérdida de información valiosa del cliente. Si un cliente decide cancelar su única solicitud y no existe otro registro asociado, todos sus datos personales se pierden del sistema. De manera similar, si se elimina un registro de verificación antifraude, se pierde el historial de análisis realizados.
+Aquí está la mayor parte del daño. Cada fila contiene cadenas `id → X → Y`:
 
-## Redundancia de Datos Identificada
+| Cadena transitiva | Atributos afectados |
+|---|---|
+| `id → customer_id_number → datos del cliente` (DF2) | 12 columnas de cliente y perfil |
+| `id → customer_city → customer_country` (DF3) | `customer_country` |
+| `id → assigned_agent_id → nombre del agente, sucursal` (DF4) | `assigned_agent_name`, `assigned_branch` |
+| `id → risk_bureau_name → datos del buró` (DF5) | `risk_bureau_name` (texto libre: "DataCredito", "Datacrédito", "DATACREDITO"…) |
+| `id → (monto, plazo, tasa) → cuota, total` (DF6) | `monthly_payment`, `total_payment` |
+| `id → customer_id_number → credit_score` (DF10) | `credit_score` |
+| `id → risk_report_score → nivel de riesgo` (DF9) | `risk_report_status` cuando se usa como categoría |
 
-### Información del Cliente Duplicada
+Además, `outstanding_balance` y `next_payment_date` (DF7 y DF8) son **atributos derivados almacenados**: dependen de otros datos (los pagos) que ni siquiera están en forma consultable.
 
-Los campos customer_first_name, customer_last_name, customer_email, customer_id_number, customer_phone, customer_address, customer_city, customer_country, credit_score, monthly_income, monthly_expenses, employment_type, company_name, job_title y years_at_job almacenan información del cliente que debería residir en una tabla independiente. Para un cliente con múltiples préstamos activos, estos datos se repiten en cada fila sin ninguna vinculación referencial.
+### 3.4 Forma normal de Boyce-Codd (FNBC)
 
-### Datos del Agente Repetidos
+Hay determinantes que **no son superclave** de la tabla: `customer_id_number`, `assigned_agent_id`, `customer_city` y `risk_bureau_name`. La tabla tampoco está en FNBC.
 
-Los campos assigned_agent_id, assigned_agent_name y assigned_branch se replican en cada solicitud procesada. Si un agente procesa cien solicitudes diarias, su nombre y la sucursal se almacenan cien veces de manera redundante.
+## 4. Anomalías concretas
 
-### Información de Verificaciones Fragmentada
+### 4.1 Anomalía de inserción
+- No se puede registrar un **cliente** sin crearle una solicitud: no hay dónde guardarlo.
+- No se puede registrar un **agente**, una **sucursal** o un **buró** sin una solicitud asociada.
+- Una **segunda verificación antifraude** de la misma solicitud no cabe.
 
-Los datos de fraud_check y risk_report se almacenan como columnas de la tabla principal. Esta estructura impide el seguimiento histórico de verificaciones, impide la reutilización de resultados y complica la generación de reportes consolidados.
+### 4.2 Anomalía de actualización
+- Si un cliente con 5 solicitudes cambia de teléfono, hay que actualizar 5 filas. Si una falla o se omite, el cliente tiene **dos teléfonos "vigentes"**. En los datos de prueba de la migración se reproduce exactamente este caso (`LegacyMigrationIntegrationTest`).
+- Renombrar una sucursal implica un `UPDATE` masivo sobre todas las solicitudes del agente, con bloqueo de muchas filas en hora pico.
+- Si cambia la tasa de interés de una solicitud y no se recalculan `monthly_payment` y `total_payment`, quedan inconsistentes.
+- `outstanding_balance` se actualiza en la misma fila que la solicitud. Dos pagos concurrentes pueden pisarse (*lost update*), porque la tabla no tiene control de versión.
 
-## Problemas de Rendimiento
+### 4.3 Anomalía de eliminación
+- Borrar la única solicitud de un cliente borra al cliente.
+- Borrar una solicitud borra el único registro del resultado antifraude y del reporte de buró, información que se necesita para auditoría regulatoria y para entrenar el motor antifraude.
 
-### Índices Ineficientes
+### 4.4 Pérdida de historia
+`loan_status`, `fraud_check_*` y `risk_report_*` se sobrescriben. No se puede responder "¿cuándo pasó a APPROVED y por qué?" ni "¿cuántas veces se reevaluó?".
 
-La tabla actual carece de índices apropiados para las consultas más frecuentes. La búsqueda de préstamos por cliente requiere un escaneo completo de la tabla. Las consultas por estado de verificación antifraude no tienen soporte de índice, lo que resulta en tiempos de respuesta superiores al SLA establecido de 200ms cuando el volumen de datos crece.
+## 5. Problemas de integridad
 
-### Desnormalización que Afecta Consultas
+| Problema | Ejemplo |
+|---|---|
+| Sin claves foráneas | `assigned_agent_id` puede apuntar a un agente inexistente. |
+| Sin unicidad | Dos filas con el mismo `customer_id_number` y emails distintos son "válidas". |
+| Sin `CHECK` | `loan_status` acepta cualquier texto (`'APROBADO'`, `'approved'`, `'APPROVED '`). La tasa acepta `15.0000` (¿15 % o 1.500 %?). |
+| Texto libre como identificador | `risk_bureau_name` y `assigned_branch` son nombres, no claves. Variaciones de escritura generan "burós" distintos. |
+| Tipos sin zona horaria | `TIMESTAMP` sin zona en un sistema que integra actores externos (buró, antifraude). |
 
-Los campos calculados como monthly_payment y total_payment se almacenan en la tabla. Estos valores pueden derivarse de loan_amount, loan_term_months y interest_rate mediante fórmulas matemáticas. Almacenarlos introduce la posibilidad de inconsistencias si el sistema no actualiza estos campos cuando cambian las tasas de interés.
+## 6. Problemas de rendimiento frente al SLA
 
-El campo payment_history almacena una cadena de texto con todos los pagos realizados. Consultar pagos específicos o calcular totales requiere parsear esta cadena, lo cual es extremadamente ineficiente para el volumen de 1500 solicitudes por segundo que maneja el sistema.
+Requisito: 1.500 solicitudes/s en pico, 99,9 % de disponibilidad y p99 ≤ 200 ms.
 
-## Impacto en la Integridad de Datos
+1. **Filas anchas.** Con 54 columnas y textos largos (`payment_history`, `risk_report_details`), caben pocas filas por página. Cualquier lectura trae datos que no usa y las actualizaciones de estado reescriben la tupla completa (en PostgreSQL, `UPDATE` = nueva versión de la fila completa, más trabajo de *VACUUM*).
+2. **Contención de escritura.** El originador, el motor antifraude, el buró y el proceso de pagos actualizan **la misma fila**. Las escrituras de distintos actores se serializan entre sí.
+3. **Sin índices** para las consultas calientes: por cliente, por estado o por fecha. Las búsquedas son *seq scans* que crecen con el volumen.
+4. **Cálculos en la aplicación** sobre `payment_history` (parseo de texto) por cada consulta de saldo.
 
-### Ausencia de Restricciones de Integridad
+## 7. Debilidades encontradas en el código base entregado
 
-El modelo actual no garantiza la integridad referencial entre entidades relacionadas. No existe forma de asegurar que un fraud_check_id apunte a un registro válido, ni de validar que los datos del cliente sean consistentes entre diferentes solicitudes del mismo cliente.
+El repositorio llegó con un intento de normalización en Java que **reproducía varias de estas anomalías** y no compilaba (105 referencias rotas):
 
-### Datos Inconsistentes
+| Hallazgo | Por qué es un problema |
+|---|---|
+| `FraudCheckEntity` guardaba `customer_id` y `customer_email` | Dependencia transitiva `fraud_check.id → loan_id → customer`. Si el cliente cambia de email, la verificación queda con el viejo. |
+| `loan.fraud_check_id` **y** `fraud_check.loan_id` | Relación guardada en ambos sentidos. Pueden contradecirse; basta la FK del lado "muchos". |
+| `Customer.creditScore` en el cliente **y** `RiskReport.riskScore` | El mismo dato del buró en dos lugares, con fechas distintas. |
+| `LoanEntity.monthlyPayment` y `outstandingBalance` persistidos | Atributos derivados. Riesgo de inconsistencia (DF6, DF7). |
+| `RiskReport.riskLevel` persistido junto a `riskScore` | Dependencia transitiva `score → nivel`. |
+| PK `UUID` aleatorio | Inserciones dispersas en el índice B-tree: más *page splits* y más caché. Aceptable, pero con 1.500 escrituras/s se prefiere `BIGINT` secuencial (decisión en Fase 2). |
+| `ddl-auto: validate` sin migraciones versionadas | El esquema no tenía fuente de verdad: nada creaba las tablas que se validaban. |
+| `DatabaseConfig` con pool fijo de 200 conexiones y credenciales por defecto en código | 200 conexiones por instancia saturan PostgreSQL al escalar horizontalmente. Las credenciales deben venir del entorno. |
 
-La ausencia de restricciones foreign key permite que se eliminen registros relacionados sin consecuencias controlada. Un cliente puede ser eliminado mientras sus préstamos permanecen en el sistema con información de cliente nula o inconsistente.
+## 8. Errores encontrados en el borrador de diseño previo (`docs/` original)
 
-## Consecuencias Operativas
+El borrador de modelo normalizado que venía en el repo tenía errores conceptuales que conviene evitar:
 
-### Dificultad para Generación de Reportes
+1. **`loan` con `agent_id` y `branch_id` a la vez**, cuando `agent → branch`. Reintroduce la dependencia transitiva `loan.id → agent_id → branch_id` y viola 3FN.
+2. Describía la PK de `loan` como "compuesta (id)". Una clave de un solo atributo no es compuesta; el análisis de 2FN se hacía sobre una premisa falsa.
+3. **`ON DELETE CASCADE` de cliente → préstamos → pagos.** En un sistema financiero borrar un cliente no debe borrar su historia crediticia. Se cambia la anomalía de eliminación por un borrado masivo silencioso.
+4. **Índices duplicados**: `UNIQUE(email)` ya crea un índice y además se creaba `idx_customer_email`. Duplica el costo de escritura sin beneficio.
+5. Seguía almacenando `outstanding_balance` y luego escribía una "prueba de consistencia" para detectar cuándo se desincroniza. El síntoma se monitoreaba en vez de eliminar la causa.
+6. Mantenía `credit_score` en `customer`.
 
-Los reportes consolidados por cliente, agente o sucursal requieren agregaciones complejas sobre una tabla desnormalizada. El procesamiento de estos reportes consume recursos significativos y frecuentemente supera los tiempos límite establecidos.
+## 9. Conclusión
 
-### Limitaciones para Análisis Histórico
-
-No es posible analizar tendencias de fraude porque los resultados de verificaciones anteriores se sobrescriben en cada nueva solicitud. La información histórica se pierde cuando se actualiza una solicitud.
-
-### Problemas de Mantenimiento
-
-任何修改 en la estructura de datos del cliente requiere actualizar múltiples partes del sistema. Los scripts de migración son complejos y propensos a errores porque deben considerar la redundancia de datos.
-
-## Conclusión del Análisis
-
-El modelo de datos actual viola las primeras tres formas normales y presenta anomalías de inserción, actualización y eliminación que comprometen la integridad y el rendimiento del sistema. La normalización del modelo es imprescindible para cumplir con el SLA de 99.9% y la latencia máxima de 200ms con el volumen de 1500 solicitudes por segundo en hora pico.
+El modelo actual **no cumple 1FN, 3FN ni FNBC**. Presenta anomalías de inserción, actualización y eliminación, pierde la historia de decisiones y no tiene integridad declarativa. Además concentra la escritura de tres actores en una fila ancha, lo que choca directamente con el objetivo de 1.500 req/s y 200 ms. La Fase 2 (`docs/modelo_normalizado.md`) propone el modelo que corrige cada uno de estos puntos.
