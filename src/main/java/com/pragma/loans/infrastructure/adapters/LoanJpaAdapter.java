@@ -1,158 +1,104 @@
 package com.pragma.loans.infrastructure.adapters;
 
-import com.pragma.loans.domain.model.Customer;
+import com.pragma.loans.domain.exception.ResourceNotFoundException;
 import com.pragma.loans.domain.model.Loan;
+import com.pragma.loans.domain.model.LoanStatus;
+import com.pragma.loans.domain.model.LoanStatusChange;
 import com.pragma.loans.domain.ports.LoanRepositoryPort;
-import com.pragma.loans.infrastructure.entities.CustomerEntity;
 import com.pragma.loans.infrastructure.entities.LoanEntity;
+import com.pragma.loans.infrastructure.entities.LoanStatusHistoryEntity;
+import com.pragma.loans.infrastructure.repositories.JpaAgentRepository;
 import com.pragma.loans.infrastructure.repositories.JpaLoanRepository;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Repository;
+import com.pragma.loans.infrastructure.repositories.JpaLoanStatusHistoryRepository;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
-import java.util.stream.Collectors;
 
-@Repository
+@Component
 public class LoanJpaAdapter implements LoanRepositoryPort {
 
-    private static final Logger log = LoggerFactory.getLogger(LoanJpaAdapter.class);
+    private final JpaLoanRepository loanRepository;
+    private final JpaLoanStatusHistoryRepository historyRepository;
+    private final JpaAgentRepository agentRepository;
 
-    private final JpaLoanRepository jpaLoanRepository;
-
-    public LoanJpaAdapter(JpaLoanRepository jpaLoanRepository) {
-        this.jpaLoanRepository = jpaLoanRepository;
+    public LoanJpaAdapter(JpaLoanRepository loanRepository,
+                          JpaLoanStatusHistoryRepository historyRepository,
+                          JpaAgentRepository agentRepository) {
+        this.loanRepository = loanRepository;
+        this.historyRepository = historyRepository;
+        this.agentRepository = agentRepository;
     }
 
     @Override
     public Loan save(Loan loan) {
-        log.debug("Guardando préstamo: {}", loan.id());
-        LoanEntity entity = toEntity(loan);
-        LoanEntity savedEntity = jpaLoanRepository.save(entity);
-        log.info("Préstamo {} guardado exitosamente", savedEntity.getId());
-        return toDomain(savedEntity);
-    }
-
-    @Override
-    public Optional<Loan> findById(UUID id) {
-        log.debug("Buscando préstamo por ID: {}", id);
-        return jpaLoanRepository.findById(id).map(this::toDomain);
-    }
-
-    @Override
-    public List<Loan> findByCustomerId(UUID customerId) {
-        log.debug("Buscando préstamos para cliente: {}", customerId);
-        return jpaLoanRepository.findByCustomerId(customerId)
-                .stream()
-                .map(this::toDomain)
-                .collect(Collectors.toList());
-    }
-
-    @Override
-    public List<Loan> findByStatus(String status) {
-        log.debug("Buscando préstamos con estado: {}", status);
-        return jpaLoanRepository.findByStatus(status)
-                .stream()
-                .map(this::toDomain)
-                .collect(Collectors.toList());
-    }
-
-    @Override
-    public List<Loan> findAll() {
-        log.debug("Obteniendo todos los préstamos");
-        return jpaLoanRepository.findAll()
-                .stream()
-                .map(this::toDomain)
-                .collect(Collectors.toList());
-    }
-
-    @Override
-    public Loan update(Loan loan) {
-        log.debug("Actualizando préstamo: {}", loan.id());
-        if (!jpaLoanRepository.existsById(loan.id())) {
-            log.error("Préstamo no encontrado para actualizar: {}", loan.id());
-            throw new IllegalArgumentException("Préstamo no encontrado: " + loan.id());
-        }
-        LoanEntity entity = toEntity(loan);
-        LoanEntity updatedEntity = jpaLoanRepository.save(entity);
-        log.info("Préstamo {} actualizado exitosamente", updatedEntity.getId());
-        return toDomain(updatedEntity);
-    }
-
-    @Override
-    public void deleteById(UUID id) {
-        log.debug("Eliminando préstamo: {}", id);
-        if (!jpaLoanRepository.existsById(id)) {
-            log.warn("Préstamo no encontrado para eliminar: {}", id);
-            throw new IllegalArgumentException("Préstamo no encontrado: " + id);
-        }
-        jpaLoanRepository.deleteById(id);
-        log.info("Préstamo {} eliminado exitosamente", id);
-    }
-
-    private LoanEntity toEntity(Loan loan) {
-        CustomerEntity customerEntity = null;
-        if (loan.customer() != null) {
-            Customer customer = loan.customer();
-            customerEntity = new CustomerEntity();
-            customerEntity.setId(customer.id());
-            customerEntity.setFirstName(customer.firstName());
-            customerEntity.setLastName(customer.lastName());
-            customerEntity.setEmail(customer.email());
-            customerEntity.setCreditScore(customer.creditScore());
-            customerEntity.setCreatedAt(customer.createdAt());
-        }
-
-        LoanEntity entity = new LoanEntity();
-        entity.setId(loan.id());
-        entity.setCustomer(customerEntity);
-        entity.setAmount(loan.amount());
+        LoanEntity entity = loan.id() == null
+                ? new LoanEntity()
+                : loanRepository.findById(loan.id())
+                        .orElseThrow(() -> new ResourceNotFoundException("Préstamo", loan.id()));
+        entity.setCustomerId(loan.customerId());
+        entity.setAgentId(loan.agentId());
+        entity.setRiskReportId(loan.riskReportId());
+        entity.setPrincipalAmount(loan.principalAmount());
         entity.setTermMonths(loan.termMonths());
+        entity.setAnnualInterestRate(loan.annualInterestRate());
         entity.setPurpose(loan.purpose());
-        entity.setStatus(loan.status());
+        entity.setStatus(loan.status().name());
         entity.setApplicationDate(loan.applicationDate());
-        entity.setDueDate(loan.dueDate());
-        entity.setOutstandingBalance(loan.outstandingBalance());
-
-        if (loan.fraudCheckId() != null) {
-            entity.setFraudCheckId(loan.fraudCheckId());
-        }
-        if (loan.riskReportId() != null) {
-            entity.setRiskReportId(loan.riskReportId());
-        }
-
-        return entity;
+        entity.setApprovalDate(loan.approvalDate());
+        entity.setDisbursementDate(loan.disbursementDate());
+        return toDomain(loanRepository.saveAndFlush(entity));
     }
 
-    private Loan toDomain(LoanEntity entity) {
-        Customer customer = null;
-        if (entity.getCustomer() != null) {
-            CustomerEntity customerEntity = entity.getCustomer();
-            customer = new Customer(
-                customerEntity.getId(),
-                customerEntity.getFirstName(),
-                customerEntity.getLastName(),
-                customerEntity.getEmail(),
-                customerEntity.getCreditScore(),
-                customerEntity.getCreatedAt()
-            );
-        }
+    @Override
+    public Optional<Loan> findById(Long id) {
+        return loanRepository.findById(id).map(LoanJpaAdapter::toDomain);
+    }
 
-        return new Loan(
-            entity.getId(),
-            customer,
-            entity.getAmount(),
-            entity.getTermMonths(),
-            entity.getPurpose(),
-            entity.getStatus(),
-            entity.getApplicationDate(),
-            entity.getDueDate(),
-            entity.getOutstandingBalance(),
-            entity.getFraudCheckId(),
-            entity.getRiskReportId()
-        );
+    @Override
+    public Optional<Loan> findByIdForUpdate(Long id) {
+        return loanRepository.findByIdForUpdate(id).map(LoanJpaAdapter::toDomain);
+    }
+
+    @Override
+    public List<Loan> findByCustomerId(Long customerId) {
+        return loanRepository.findByCustomerIdOrderByApplicationDateDesc(customerId).stream()
+                .map(LoanJpaAdapter::toDomain)
+                .toList();
+    }
+
+    @Override
+    public List<Loan> findByStatus(LoanStatus status, int limit) {
+        return loanRepository.findByStatusOrderByApplicationDateAsc(status.name(), PageRequest.of(0, limit)).stream()
+                .map(LoanJpaAdapter::toDomain)
+                .toList();
+    }
+
+    @Override
+    public boolean agentExists(Long agentId) {
+        return agentRepository.existsById(agentId);
+    }
+
+    @Override
+    public void recordStatusChange(LoanStatusChange change) {
+        historyRepository.save(new LoanStatusHistoryEntity(change.loanId(),
+                change.fromStatus() == null ? null : change.fromStatus().name(),
+                change.toStatus().name(), change.reason(), change.changedAt()));
+    }
+
+    @Override
+    public List<LoanStatusChange> findStatusHistory(Long loanId) {
+        return historyRepository.findByLoanIdOrderByChangedAtAscIdAsc(loanId).stream()
+                .map(h -> new LoanStatusChange(h.getLoanId(),
+                        h.getFromStatus() == null ? null : LoanStatus.valueOf(h.getFromStatus()),
+                        LoanStatus.valueOf(h.getToStatus()), h.getReason(), h.getChangedAt()))
+                .toList();
+    }
+
+    private static Loan toDomain(LoanEntity e) {
+        return new Loan(e.getId(), e.getCustomerId(), e.getAgentId(), e.getRiskReportId(), e.getPrincipalAmount(),
+                e.getTermMonths(), e.getAnnualInterestRate(), e.getPurpose(), LoanStatus.valueOf(e.getStatus()),
+                e.getApplicationDate(), e.getApprovalDate(), e.getDisbursementDate(), e.getVersion());
     }
 }

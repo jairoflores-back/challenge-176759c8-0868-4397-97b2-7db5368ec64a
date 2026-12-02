@@ -1,156 +1,82 @@
 package com.pragma.loans.infrastructure.entities;
 
-import jakarta.persistence.*;
-import java.time.LocalDateTime;
-import java.util.UUID;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+
+import java.time.Instant;
 
 @Entity
-@Table(name = "risk_report", indexes = {
-    @Index(name = "idx_risk_report_loan_application", columnList = "loan_application_id"),
-    @Index(name = "idx_risk_report_risk_level", columnList = "risk_level"),
-    @Index(name = "idx_risk_report_created_at", columnList = "created_at")
-})
+@Table(name = "risk_report")
 public class RiskReportEntity {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    private UUID id;
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
 
-    @Column(name = "loan_application_id", nullable = false)
-    private UUID loanApplicationId;
+    @Column(name = "customer_id", nullable = false)
+    private Long customerId;
 
-    @Column(name = "risk_level", nullable = false, length = 50)
-    private String riskLevel;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "bureau_id", nullable = false)
+    private CreditBureauEntity bureau;
 
-    @Column(name = "risk_score")
-    private Integer riskScore;
+    @Column(name = "source_reference", nullable = false, length = 60)
+    private String sourceReference;
 
-    @Column(columnDefinition = "TEXT")
+    @Column(name = "score", nullable = false)
+    private int score;
+
+    @Column(name = "details", length = 2000)
     private String details;
 
-    @Column(name = "risk_factors", columnDefinition = "TEXT")
-    private String riskFactors;
+    @Column(name = "reported_at", nullable = false)
+    private Instant reportedAt;
 
-    @Column(name = "recommendations", columnDefinition = "TEXT")
-    private String recommendations;
-
-    @Column(name = "analyst_name", length = 200)
-    private String analystName;
-
-    @Column(name = "report_date")
-    private LocalDateTime reportDate;
-
-    @Column(name = "created_at", nullable = false, updatable = false)
-    private LocalDateTime createdAt;
-
-    @Column(name = "updated_at")
-    private LocalDateTime updatedAt;
-
-    public RiskReportEntity() {
+    protected RiskReportEntity() {
     }
 
-    public RiskReportEntity(UUID loanApplicationId, String riskLevel, Integer riskScore,
-                           String details, String riskFactors, String recommendations) {
-        this.loanApplicationId = loanApplicationId;
-        this.riskLevel = riskLevel;
-        this.riskScore = riskScore;
+    public RiskReportEntity(Long customerId, CreditBureauEntity bureau, String sourceReference, int score,
+                            String details, Instant reportedAt) {
+        this.customerId = customerId;
+        this.bureau = bureau;
+        this.sourceReference = sourceReference;
+        this.score = score;
         this.details = details;
-        this.riskFactors = riskFactors;
-        this.recommendations = recommendations;
-        this.createdAt = LocalDateTime.now();
-        this.reportDate = LocalDateTime.now();
+        this.reportedAt = reportedAt;
     }
 
-    @PreUpdate
-    protected void onUpdate() {
-        this.updatedAt = LocalDateTime.now();
-    }
-
-    public UUID getId() {
+    public Long getId() {
         return id;
     }
 
-    public void setId(UUID id) {
-        this.id = id;
+    public Long getCustomerId() {
+        return customerId;
     }
 
-    public UUID getLoanApplicationId() {
-        return loanApplicationId;
+    public CreditBureauEntity getBureau() {
+        return bureau;
     }
 
-    public void setLoanApplicationId(UUID loanApplicationId) {
-        this.loanApplicationId = loanApplicationId;
+    public String getSourceReference() {
+        return sourceReference;
     }
 
-    public String getRiskLevel() {
-        return riskLevel;
-    }
-
-    public void setRiskLevel(String riskLevel) {
-        this.riskLevel = riskLevel;
-    }
-
-    public Integer getRiskScore() {
-        return riskScore;
-    }
-
-    public void setRiskScore(Integer riskScore) {
-        this.riskScore = riskScore;
+    public int getScore() {
+        return score;
     }
 
     public String getDetails() {
         return details;
     }
 
-    public void setDetails(String details) {
-        this.details = details;
-    }
-
-    public String getRiskFactors() {
-        return riskFactors;
-    }
-
-    public void setRiskFactors(String riskFactors) {
-        this.riskFactors = riskFactors;
-    }
-
-    public String getRecommendations() {
-        return recommendations;
-    }
-
-    public void setRecommendations(String recommendations) {
-        this.recommendations = recommendations;
-    }
-
-    public String getAnalystName() {
-        return analystName;
-    }
-
-    public void setAnalystName(String analystName) {
-        this.analystName = analystName;
-    }
-
-    public LocalDateTime getReportDate() {
-        return reportDate;
-    }
-
-    public void setReportDate(LocalDateTime reportDate) {
-        this.reportDate = reportDate;
-    }
-
-    public LocalDateTime getCreatedAt() {
-        return createdAt;
-    }
-
-    public void setCreatedAt(LocalDateTime createdAt) {
-        this.createdAt = createdAt;
-    }
-
-    public LocalDateTime getUpdatedAt() {
-        return updatedAt;
-    }
-
-    public void setUpdatedAt(LocalDateTime updatedAt) {
-        this.updatedAt = updatedAt;
+    public Instant getReportedAt() {
+        return reportedAt;
     }
 }

@@ -1,117 +1,136 @@
 package com.pragma.loans.infrastructure.entities;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
-import java.util.UUID;
+import java.time.Instant;
 
 /**
- * Entidad JPA que mapea la tabla de préstamos en el modelo normalizado.
- * Representa una solicitud de préstamo registrada en el sistema.
+ * Tabla loan. Las relaciones se mapean como columnas FK simples: el
+ * servicio no navega el grafo y así se evitan cargas N+1. La integridad
+ * la garantizan las FK de la base de datos.
  */
 @Entity
-@Table(name = "loan_application", indexes = {
-    @Index(name = "idx_loan_customer_id", columnList = "customer_id"),
-    @Index(name = "idx_loan_status", columnList = "status"),
-    @Index(name = "idx_loan_created_at", columnList = "created_at"),
-    @Index(name = "idx_loan_fraud_check_id", columnList = "fraud_check_id"),
-    @Index(name = "idx_loan_risk_report_id", columnList = "risk_report_id")
-})
+@Table(name = "loan")
 public class LoanEntity {
 
     @Id
-    @Column(name = "id", columnDefinition = "UUID")
-    private UUID id;
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
 
-    @Column(name = "amount", nullable = false, precision = 19, scale = 4)
-    private BigDecimal amount;
+    @Column(name = "customer_id", nullable = false)
+    private Long customerId;
+
+    @Column(name = "agent_id")
+    private Long agentId;
+
+    @Column(name = "risk_report_id")
+    private Long riskReportId;
+
+    @Column(name = "principal_amount", nullable = false, precision = 15, scale = 2)
+    private BigDecimal principalAmount;
 
     @Column(name = "term_months", nullable = false)
-    private Integer termMonths;
+    private int termMonths;
 
-    @Column(name = "interest_rate", nullable = false, precision = 5, scale = 4)
-    private BigDecimal interestRate;
+    @Column(name = "annual_interest_rate", nullable = false, precision = 7, scale = 4)
+    private BigDecimal annualInterestRate;
 
-    @Column(name = "purpose", length = 500)
+    @Column(name = "purpose", length = 100)
     private String purpose;
 
-    @Column(name = "status", nullable = false, length = 50)
+    @Column(name = "status", nullable = false, length = 20)
     private String status;
 
-    @Column(name = "outstanding_balance", precision = 19, scale = 4)
-    private BigDecimal outstandingBalance;
+    @Column(name = "application_date", nullable = false)
+    private Instant applicationDate;
 
-    @Column(name = "monthly_payment", precision = 19, scale = 4)
-    private BigDecimal monthlyPayment;
+    @Column(name = "approval_date")
+    private Instant approvalDate;
+
+    @Column(name = "disbursement_date")
+    private Instant disbursementDate;
+
+    @Column(name = "legacy_application_id")
+    private Long legacyApplicationId;
 
     @Column(name = "created_at", nullable = false)
-    private LocalDateTime createdAt;
+    private Instant createdAt;
 
-    @Column(name = "updated_at")
-    private LocalDateTime updatedAt;
-
-    @Column(name = "approved_at")
-    private LocalDateTime approvedAt;
-
-    @Column(name = "rejected_at")
-    private LocalDateTime rejectedAt;
-
-    @Column(name = "disbursed_at")
-    private LocalDateTime disbursedAt;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "customer_id", nullable = false, foreignKey = @ForeignKey(name = "fk_loan_customer"))
-    private CustomerEntity customer;
-
-    @Column(name = "fraud_check_id", columnDefinition = "UUID")
-    private UUID fraudCheckId;
-
-    @Column(name = "risk_report_id", columnDefinition = "UUID")
-    private UUID riskReportId;
-
-    @Column(name = "rejection_reason", length = 1000)
-    private String rejectionReason;
-
-    @Column(name = "notes", length = 2000)
-    private String notes;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
 
     @Version
-    @Column(name = "version")
+    @Column(name = "version", nullable = false)
     private Long version;
 
-    public LoanEntity() {
+    @PrePersist
+    @PreUpdate
+    void touch() {
+        updatedAt = Instant.now();
+        if (createdAt == null) {
+            createdAt = updatedAt;
+        }
     }
 
-    public UUID getId() {
+    public Long getId() {
         return id;
     }
 
-    public void setId(UUID id) {
-        this.id = id;
+    public Long getCustomerId() {
+        return customerId;
     }
 
-    public BigDecimal getAmount() {
-        return amount;
+    public void setCustomerId(Long customerId) {
+        this.customerId = customerId;
     }
 
-    public void setAmount(BigDecimal amount) {
-        this.amount = amount;
+    public Long getAgentId() {
+        return agentId;
     }
 
-    public Integer getTermMonths() {
+    public void setAgentId(Long agentId) {
+        this.agentId = agentId;
+    }
+
+    public Long getRiskReportId() {
+        return riskReportId;
+    }
+
+    public void setRiskReportId(Long riskReportId) {
+        this.riskReportId = riskReportId;
+    }
+
+    public BigDecimal getPrincipalAmount() {
+        return principalAmount;
+    }
+
+    public void setPrincipalAmount(BigDecimal principalAmount) {
+        this.principalAmount = principalAmount;
+    }
+
+    public int getTermMonths() {
         return termMonths;
     }
 
-    public void setTermMonths(Integer termMonths) {
+    public void setTermMonths(int termMonths) {
         this.termMonths = termMonths;
     }
 
-    public BigDecimal getInterestRate() {
-        return interestRate;
+    public BigDecimal getAnnualInterestRate() {
+        return annualInterestRate;
     }
 
-    public void setInterestRate(BigDecimal interestRate) {
-        this.interestRate = interestRate;
+    public void setAnnualInterestRate(BigDecimal annualInterestRate) {
+        this.annualInterestRate = annualInterestRate;
     }
 
     public String getPurpose() {
@@ -130,122 +149,31 @@ public class LoanEntity {
         this.status = status;
     }
 
-    public BigDecimal getOutstandingBalance() {
-        return outstandingBalance;
+    public Instant getApplicationDate() {
+        return applicationDate;
     }
 
-    public void setOutstandingBalance(BigDecimal outstandingBalance) {
-        this.outstandingBalance = outstandingBalance;
+    public void setApplicationDate(Instant applicationDate) {
+        this.applicationDate = applicationDate;
     }
 
-    public BigDecimal getMonthlyPayment() {
-        return monthlyPayment;
+    public Instant getApprovalDate() {
+        return approvalDate;
     }
 
-    public void setMonthlyPayment(BigDecimal monthlyPayment) {
-        this.monthlyPayment = monthlyPayment;
+    public void setApprovalDate(Instant approvalDate) {
+        this.approvalDate = approvalDate;
     }
 
-    public LocalDateTime getCreatedAt() {
-        return createdAt;
+    public Instant getDisbursementDate() {
+        return disbursementDate;
     }
 
-    public void setCreatedAt(LocalDateTime createdAt) {
-        this.createdAt = createdAt;
-    }
-
-    public LocalDateTime getUpdatedAt() {
-        return updatedAt;
-    }
-
-    public void setUpdatedAt(LocalDateTime updatedAt) {
-        this.updatedAt = updatedAt;
-    }
-
-    public LocalDateTime getApprovedAt() {
-        return approvedAt;
-    }
-
-    public void setApprovedAt(LocalDateTime approvedAt) {
-        this.approvedAt = approvedAt;
-    }
-
-    public LocalDateTime getRejectedAt() {
-        return rejectedAt;
-    }
-
-    public void setRejectedAt(LocalDateTime rejectedAt) {
-        this.rejectedAt = rejectedAt;
-    }
-
-    public LocalDateTime getDisbursedAt() {
-        return disbursedAt;
-    }
-
-    public void setDisbursedAt(LocalDateTime disbursedAt) {
-        this.disbursedAt = disbursedAt;
-    }
-
-    public CustomerEntity getCustomer() {
-        return customer;
-    }
-
-    public void setCustomer(CustomerEntity customer) {
-        this.customer = customer;
-    }
-
-    public UUID getFraudCheckId() {
-        return fraudCheckId;
-    }
-
-    public void setFraudCheckId(UUID fraudCheckId) {
-        this.fraudCheckId = fraudCheckId;
-    }
-
-    public UUID getRiskReportId() {
-        return riskReportId;
-    }
-
-    public void setRiskReportId(UUID riskReportId) {
-        this.riskReportId = riskReportId;
-    }
-
-    public String getRejectionReason() {
-        return rejectionReason;
-    }
-
-    public void setRejectionReason(String rejectionReason) {
-        this.rejectionReason = rejectionReason;
-    }
-
-    public String getNotes() {
-        return notes;
-    }
-
-    public void setNotes(String notes) {
-        this.notes = notes;
+    public void setDisbursementDate(Instant disbursementDate) {
+        this.disbursementDate = disbursementDate;
     }
 
     public Long getVersion() {
         return version;
-    }
-
-    public void setVersion(Long version) {
-        this.version = version;
-    }
-
-    @PrePersist
-    protected void onCreate() {
-        if (id == null) {
-            id = UUID.randomUUID();
-        }
-        if (createdAt == null) {
-            createdAt = LocalDateTime.now();
-        }
-    }
-
-    @PreUpdate
-    protected void onUpdate() {
-        updatedAt = LocalDateTime.now();
     }
 }

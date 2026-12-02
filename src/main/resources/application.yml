@@ -1,50 +1,51 @@
 server:
   port: 8080
   servlet:
-    context-path: /api/loans
+    context-path: /api
   tomcat:
     threads:
       max: 200
-    connection-timeout: 20000
 
 spring:
   application:
     name: loans-service
   datasource:
-    url: jdbc:postgresql://localhost:5432/loans_db
-    username: loans_user
-    password: loans_pass
-    driver-class-name: org.postgresql.Driver
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/loans_db}
+    username: ${DB_USERNAME:loans_user}
+    password: ${DB_PASSWORD:loans_pass}
     hikari:
-      maximum-pool-size: 20
-      minimum-idle: 5
-      connection-timeout: 30000
-      idle-timeout: 600000
-      max-lifetime: 1800000
+      # Ley de Little: 1500 req/s x ~10 ms de transacción ≈ 15 conexiones
+      # ocupadas en promedio. 30 deja margen para picos sin saturar PostgreSQL.
+      maximum-pool-size: ${DB_POOL_SIZE:30}
+      minimum-idle: 10
+      connection-timeout: 2000
       pool-name: LoansHikariPool
   jpa:
-    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
     hibernate:
+      # El esquema lo gobierna Flyway; Hibernate solo verifica que las
+      # entidades coincidan con las tablas.
       ddl-auto: validate
     properties:
       hibernate:
         jdbc:
           batch_size: 50
+          time_zone: UTC
         order_inserts: true
         order_updates: true
-        generate_statistics: true
-        format_sql: true
-    show-sql: true
-    open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+loans:
+  credit-bureau:
+    code: DATACREDITO
 
 management:
   endpoints:
     web:
       exposure:
         include: health,metrics,prometheus
-  endpoint:
-    health:
-      show-details: always
   metrics:
     tags:
       application: ${spring.application.name}
@@ -52,16 +53,4 @@ management:
 logging:
   level:
     root: INFO
-    org.springframework.web: INFO
-    org.hibernate.SQL: DEBUG
-    org.hibernate.type.descriptor.sql.BasicBinder: TRACE
-    com.pragma.loans: DEBUG
-  pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
-    file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
-
-application:
-  async:
-    core-pool-size: 50
-    max-pool-size: 100
-    queue-capacity: 1000
+    com.pragma.loans: INFO

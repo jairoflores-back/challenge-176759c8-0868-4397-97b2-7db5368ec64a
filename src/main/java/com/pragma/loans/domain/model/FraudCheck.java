@@ -1,75 +1,28 @@
 package com.pragma.loans.domain.model;
 
-import java.time.LocalDateTime;
-import java.util.UUID;
+import java.time.Instant;
+import java.util.Objects;
 
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.PastOrPresent;
-import jakarta.validation.constraints.Size;
-
+/**
+ * Resultado del motor antifraude para UNA solicitud. No copia datos del
+ * cliente (id, email): se obtienen a través del préstamo.
+ */
 public record FraudCheck(
-    @NotNull
-    UUID fraudCheckId,
-    
-    @NotNull
-    UUID loanId,
-    
-    @NotNull
-    @Size(min = 3, max = 20)
-    String status,
-    
-    @NotNull
-    @PastOrPresent
-    LocalDateTime checkDate,
-    
-    @NotNull
-    @Size(max = 500)
-    String reason,
-    
-    @NotNull
-    Boolean isFlagged,
-    
-    @Size(max = 200)
-    String fraudType,
-    
-    @NotNull
-    Integer fraudScore
-) {
+        Long id,
+        Long loanId,
+        FraudResult result,
+        int score,
+        String fraudType,
+        String reason,
+        Instant checkedAt) {
+
     public FraudCheck {
-        if (fraudScore < 0 || fraudScore > 1000) {
-            throw new IllegalArgumentException("Fraud score must be between 0 and 1000");
+        Objects.requireNonNull(loanId, "loanId");
+        Objects.requireNonNull(result, "result");
+        Objects.requireNonNull(fraudType, "fraudType");
+        Objects.requireNonNull(checkedAt, "checkedAt");
+        if (score < 0 || score > 100) {
+            throw new IllegalArgumentException("El score antifraude va de 0 a 100");
         }
-        if (checkDate.isAfter(LocalDateTime.now())) {
-            throw new IllegalArgumentException("Check date cannot be in the future");
-        }
-    }
-    
-    public FraudCheck withStatus(String newStatus, String newReason) {
-        return new FraudCheck(
-            this.fraudCheckId,
-            this.loanId,
-            newStatus,
-            LocalDateTime.now(),
-            newReason,
-            this.isFlagged,
-            this.fraudType,
-            this.fraudScore
-        );
-    }
-    
-    public FraudCheck withFraudDetails(String fraudType, int fraudScore) {
-        if (fraudScore < 0 || fraudScore > 1000) {
-            throw new IllegalArgumentException("Fraud score must be between 0 and 1000");
-        }
-        return new FraudCheck(
-            this.fraudCheckId,
-            this.loanId,
-            this.status,
-            this.checkDate,
-            this.reason,
-            fraudScore > 700,
-            fraudType,
-            fraudScore
-        );
     }
 }

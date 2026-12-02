@@ -1,133 +1,77 @@
 package com.pragma.loans.infrastructure.entities;
 
-import jakarta.persistence.*;
-import java.time.LocalDateTime;
-import java.util.UUID;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.Instant;
 
 @Entity
-@Table(name = "fraud_check", indexes = {
-    @Index(name = "idx_fraud_check_loan_application", columnList = "loan_application_id"),
-    @Index(name = "idx_fraud_check_status", columnList = "status"),
-    @Index(name = "idx_fraud_check_created_at", columnList = "created_at")
-})
+@Table(name = "fraud_check")
 public class FraudCheckEntity {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    private UUID id;
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
 
-    @Column(name = "loan_application_id", nullable = false)
-    private UUID loanApplicationId;
+    @Column(name = "loan_id", nullable = false)
+    private Long loanId;
 
-    @Column(nullable = false, length = 50)
-    private String status;
+    @Column(name = "result", nullable = false, length = 20)
+    private String result;
 
-    @Column(length = 500)
-    private String reason;
+    @Column(name = "score", nullable = false)
+    private int score;
 
-    @Column(name = "fraud_type", length = 100)
+    @Column(name = "fraud_type", nullable = false, length = 50)
     private String fraudType;
 
-    @Column(name = "fraud_score")
-    private Integer fraudScore;
+    @Column(name = "reason", length = 500)
+    private String reason;
 
-    @Column(name = "checked_at")
-    private LocalDateTime checkedAt;
+    @Column(name = "checked_at", nullable = false)
+    private Instant checkedAt;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
-    private LocalDateTime createdAt;
-
-    @Column(name = "updated_at")
-    private LocalDateTime updatedAt;
-
-    public FraudCheckEntity() {
+    protected FraudCheckEntity() {
     }
 
-    public FraudCheckEntity(UUID loanApplicationId, String status, String reason,
-                           String fraudType, Integer fraudScore) {
-        this.loanApplicationId = loanApplicationId;
-        this.status = status;
-        this.reason = reason;
+    public FraudCheckEntity(Long loanId, String result, int score, String fraudType, String reason, Instant checkedAt) {
+        this.loanId = loanId;
+        this.result = result;
+        this.score = score;
         this.fraudType = fraudType;
-        this.fraudScore = fraudScore;
-        this.createdAt = LocalDateTime.now();
-        this.checkedAt = LocalDateTime.now();
+        this.reason = reason;
+        this.checkedAt = checkedAt;
     }
 
-    @PreUpdate
-    protected void onUpdate() {
-        this.updatedAt = LocalDateTime.now();
-    }
-
-    public UUID getId() {
+    public Long getId() {
         return id;
     }
 
-    public void setId(UUID id) {
-        this.id = id;
+    public Long getLoanId() {
+        return loanId;
     }
 
-    public UUID getLoanApplicationId() {
-        return loanApplicationId;
+    public String getResult() {
+        return result;
     }
 
-    public void setLoanApplicationId(UUID loanApplicationId) {
-        this.loanApplicationId = loanApplicationId;
-    }
-
-    public String getStatus() {
-        return status;
-    }
-
-    public void setStatus(String status) {
-        this.status = status;
-    }
-
-    public String getReason() {
-        return reason;
-    }
-
-    public void setReason(String reason) {
-        this.reason = reason;
+    public int getScore() {
+        return score;
     }
 
     public String getFraudType() {
         return fraudType;
     }
 
-    public void setFraudType(String fraudType) {
-        this.fraudType = fraudType;
+    public String getReason() {
+        return reason;
     }
 
-    public Integer getFraudScore() {
-        return fraudScore;
-    }
-
-    public void setFraudScore(Integer fraudScore) {
-        this.fraudScore = fraudScore;
-    }
-
-    public LocalDateTime getCheckedAt() {
+    public Instant getCheckedAt() {
         return checkedAt;
-    }
-
-    public void setCheckedAt(LocalDateTime checkedAt) {
-        this.checkedAt = checkedAt;
-    }
-
-    public LocalDateTime getCreatedAt() {
-        return createdAt;
-    }
-
-    public void setCreatedAt(LocalDateTime createdAt) {
-        this.createdAt = createdAt;
-    }
-
-    public LocalDateTime getUpdatedAt() {
-        return updatedAt;
-    }
-
-    public void setUpdatedAt(LocalDateTime updatedAt) {
-        this.updatedAt = updatedAt;
     }
 }

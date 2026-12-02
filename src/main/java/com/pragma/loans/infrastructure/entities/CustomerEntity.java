@@ -1,25 +1,35 @@
 package com.pragma.loans.infrastructure.entities;
 
-import jakarta.persistence.*;
-import java.time.LocalDateTime;
-import java.util.UUID;
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToOne;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
-/**
- * Entidad JPA que mapea la tabla de clientes en el modelo normalizado.
- * Almacena la información personal y crediticia de cada cliente.
- */
+import java.time.Instant;
+
 @Entity
-@Table(name = "customer", indexes = {
-    @Index(name = "idx_customer_email", columnList = "email", unique = true),
-    @Index(name = "idx_customer_identification", columnList = "identification_number", unique = true),
-    @Index(name = "idx_customer_credit_score", columnList = "credit_score"),
-    @Index(name = "idx_customer_status", columnList = "status")
-})
+@Table(name = "customer")
 public class CustomerEntity {
 
     @Id
-    @Column(name = "id", columnDefinition = "UUID")
-    private UUID id;
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "document_type", nullable = false, length = 5)
+    private String documentType;
+
+    @Column(name = "document_number", nullable = false, length = 30)
+    private String documentNumber;
 
     @Column(name = "first_name", nullable = false, length = 100)
     private String firstName;
@@ -30,82 +40,56 @@ public class CustomerEntity {
     @Column(name = "email", nullable = false, length = 255)
     private String email;
 
-    @Column(name = "phone_number", length = 20)
-    private String phoneNumber;
+    @Column(name = "phone", length = 20)
+    private String phone;
 
-    @Column(name = "identification_type", nullable = false, length = 50)
-    private String identificationType;
+    @Column(name = "address_line", length = 255)
+    private String addressLine;
 
-    @Column(name = "identification_number", nullable = false, length = 50)
-    private String identificationNumber;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "city_id")
+    private CityEntity city;
 
-    @Column(name = "address", length = 500)
-    private String address;
-
-    @Column(name = "city", length = 100)
-    private String city;
-
-    @Column(name = "country", length = 100)
-    private String country;
-
-    @Column(name = "postal_code", length = 20)
-    private String postalCode;
-
-    @Column(name = "date_of_birth")
-    private LocalDateTime dateOfBirth;
-
-    @Column(name = "occupation", length = 150)
-    private String occupation;
-
-    @Column(name = "employer_name", length = 200)
-    private String employerName;
-
-    @Column(name = "monthly_income", precision = 19, scale = 4)
-    private java.math.BigDecimal monthlyIncome;
-
-    @Column(name = "credit_score")
-    private Integer creditScore;
-
-    @Column(name = "risk_category", length = 50)
-    private String riskCategory;
-
-    @Column(name = "status", nullable = false, length = 50)
-    private String status;
+    @OneToOne(mappedBy = "customer", cascade = CascadeType.ALL, orphanRemoval = true)
+    private CustomerFinancialProfileEntity financialProfile;
 
     @Column(name = "created_at", nullable = false)
-    private LocalDateTime createdAt;
+    private Instant createdAt;
 
-    @Column(name = "updated_at")
-    private LocalDateTime updatedAt;
-
-    @Column(name = "last_loan_date")
-    private LocalDateTime lastLoanDate;
-
-    @Column(name = "total_loans_count")
-    private Integer totalLoansCount;
-
-    @Column(name = "active_loans_count")
-    private Integer activeLoansCount;
-
-    @Column(name = "delinquent_loans_count")
-    private Integer delinquentLoansCount;
-
-    @Column(name = "notes", length = 2000)
-    private String notes;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
 
     @Version
-    @Column(name = "version")
+    @Column(name = "version", nullable = false)
     private Long version;
 
-    public CustomerEntity() {
+    @PrePersist
+    @PreUpdate
+    void touch() {
+        updatedAt = Instant.now();
+        if (createdAt == null) {
+            createdAt = updatedAt;
+        }
     }
 
-    public UUID getId() {
+    public Long getId() {
         return id;
     }
 
-    public void setId(UUID id) {
-        this.id = id;
+    public String getDocumentType() {
+        return documentType;
+    }
+
+    public void setDocumentType(String documentType) {
+        this.documentType = documentType;
+    }
+
+    public String getDocumentNumber() {
+        return documentNumber;
+    }
+
+    public void setDocumentNumber(String documentNumber) {
+        this.documentNumber = documentNumber;
     }
 
     public String getFirstName() {
@@ -132,203 +116,43 @@ public class CustomerEntity {
         this.email = email;
     }
 
-    public String getPhoneNumber() {
-        return phoneNumber;
+    public String getPhone() {
+        return phone;
     }
 
-    public void setPhoneNumber(String phoneNumber) {
-        this.phoneNumber = phoneNumber;
+    public void setPhone(String phone) {
+        this.phone = phone;
     }
 
-    public String getIdentificationType() {
-        return identificationType;
+    public String getAddressLine() {
+        return addressLine;
     }
 
-    public void setIdentificationType(String identificationType) {
-        this.identificationType = identificationType;
+    public void setAddressLine(String addressLine) {
+        this.addressLine = addressLine;
     }
 
-    public String getIdentificationNumber() {
-        return identificationNumber;
-    }
-
-    public void setIdentificationNumber(String identificationNumber) {
-        this.identificationNumber = identificationNumber;
-    }
-
-    public String getAddress() {
-        return address;
-    }
-
-    public void setAddress(String address) {
-        this.address = address;
-    }
-
-    public String getCity() {
+    public CityEntity getCity() {
         return city;
     }
 
-    public void setCity(String city) {
+    public void setCity(CityEntity city) {
         this.city = city;
     }
 
-    public String getCountry() {
-        return country;
+    public CustomerFinancialProfileEntity getFinancialProfile() {
+        return financialProfile;
     }
 
-    public void setCountry(String country) {
-        this.country = country;
+    public void setFinancialProfile(CustomerFinancialProfileEntity financialProfile) {
+        this.financialProfile = financialProfile;
     }
 
-    public String getPostalCode() {
-        return postalCode;
-    }
-
-    public void setPostalCode(String postalCode) {
-        this.postalCode = postalCode;
-    }
-
-    public LocalDateTime getDateOfBirth() {
-        return dateOfBirth;
-    }
-
-    public void setDateOfBirth(LocalDateTime dateOfBirth) {
-        this.dateOfBirth = dateOfBirth;
-    }
-
-    public String getOccupation() {
-        return occupation;
-    }
-
-    public void setOccupation(String occupation) {
-        this.occupation = occupation;
-    }
-
-    public String getEmployerName() {
-        return employerName;
-    }
-
-    public void setEmployerName(String employerName) {
-        this.employerName = employerName;
-    }
-
-    public java.math.BigDecimal getMonthlyIncome() {
-        return monthlyIncome;
-    }
-
-    public void setMonthlyIncome(java.math.BigDecimal monthlyIncome) {
-        this.monthlyIncome = monthlyIncome;
-    }
-
-    public Integer getCreditScore() {
-        return creditScore;
-    }
-
-    public void setCreditScore(Integer creditScore) {
-        this.creditScore = creditScore;
-    }
-
-    public String getRiskCategory() {
-        return riskCategory;
-    }
-
-    public void setRiskCategory(String riskCategory) {
-        this.riskCategory = riskCategory;
-    }
-
-    public String getStatus() {
-        return status;
-    }
-
-    public void setStatus(String status) {
-        this.status = status;
-    }
-
-    public LocalDateTime getCreatedAt() {
+    public Instant getCreatedAt() {
         return createdAt;
     }
 
-    public void setCreatedAt(LocalDateTime createdAt) {
+    public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
-    }
-
-    public LocalDateTime getUpdatedAt() {
-        return updatedAt;
-    }
-
-    public void setUpdatedAt(LocalDateTime updatedAt) {
-        this.updatedAt = updatedAt;
-    }
-
-    public LocalDateTime getLastLoanDate() {
-        return lastLoanDate;
-    }
-
-    public void setLastLoanDate(LocalDateTime lastLoanDate) {
-        this.lastLoanDate = lastLoanDate;
-    }
-
-    public Integer getTotalLoansCount() {
-        return totalLoansCount;
-    }
-
-    public void setTotalLoansCount(Integer totalLoansCount) {
-        this.totalLoansCount = totalLoansCount;
-    }
-
-    public Integer getActiveLoansCount() {
-        return activeLoansCount;
-    }
-
-    public void setActiveLoansCount(Integer activeLoansCount) {
-        this.activeLoansCount = activeLoansCount;
-    }
-
-    public Integer getDelinquentLoansCount() {
-        return delinquentLoansCount;
-    }
-
-    public void setDelinquentLoansCount(Integer delinquentLoansCount) {
-        this.delinquentLoansCount = delinquentLoansCount;
-    }
-
-    public String getNotes() {
-        return notes;
-    }
-
-    public void setNotes(String notes) {
-        this.notes = notes;
-    }
-
-    public Long getVersion() {
-        return version;
-    }
-
-    public void setVersion(Long version) {
-        this.version = version;
-    }
-
-    @PrePersist
-    protected void onCreate() {
-        if (id == null) {
-            id = UUID.randomUUID();
-        }
-        if (createdAt == null) {
-            createdAt = LocalDateTime.now();
-        }
-        if (totalLoansCount == null) {
-            totalLoansCount = 0;
-        }
-        if (activeLoansCount == null) {
-            activeLoansCount = 0;
-        }
-        if (delinquentLoansCount == null) {
-            delinquentLoansCount = 0;
-        }
-    }
-
-    @PreUpdate
-    protected void onUpdate() {
-        updatedAt = LocalDateTime.now();
     }
 }

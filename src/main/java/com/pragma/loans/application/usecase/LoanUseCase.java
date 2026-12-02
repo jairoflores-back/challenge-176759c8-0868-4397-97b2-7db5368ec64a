@@ -1,201 +1,234 @@
 package com.pragma.loans.application.usecase;
 
+import com.pragma.loans.domain.exception.BusinessRuleException;
+import com.pragma.loans.domain.exception.ResourceNotFoundException;
 import com.pragma.loans.domain.model.Customer;
+import com.pragma.loans.domain.model.FinancialProfile;
 import com.pragma.loans.domain.model.FraudCheck;
+import com.pragma.loans.domain.model.FraudResult;
 import com.pragma.loans.domain.model.Loan;
+import com.pragma.loans.domain.model.LoanStatus;
+import com.pragma.loans.domain.model.LoanStatusChange;
+import com.pragma.loans.domain.model.Payment;
+import com.pragma.loans.domain.model.PaymentStatus;
+import com.pragma.loans.domain.model.PaymentType;
+import com.pragma.loans.domain.model.RiskLevel;
 import com.pragma.loans.domain.model.RiskReport;
-import com.pragma.loans.domain.ports.FraudCheckPort;
+import com.pragma.loans.domain.ports.CreditBureauPort;
+import com.pragma.loans.domain.ports.CustomerRepositoryPort;
+import com.pragma.loans.domain.ports.FraudCheckRepositoryPort;
+import com.pragma.loans.domain.ports.FraudEnginePort;
 import com.pragma.loans.domain.ports.LoanRepositoryPort;
-import com.pragma.loans.domain.ports.RiskReportPort;
+import com.pragma.loans.domain.ports.PaymentRepositoryPort;
+import com.pragma.loans.domain.ports.RiskReportRepositoryPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
 
+/**
+ * Orquesta el ciclo de vida de la solicitud entre el originador (este
+ * servicio), el buró de riesgos y el motor antifraude.
+ */
 @Service
 public class LoanUseCase {
 
+    static final Duration RISK_REPORT_MAX_AGE = Duration.ofDays(30);
+    static final BigDecimal MAX_INSTALLMENT_TO_DISPOSABLE_INCOME = new BigDecimal("0.40");
+    private static final int MAX_LIST_SIZE = 100;
+
     private static final Logger log = LoggerFactory.getLogger(LoanUseCase.class);
-    private static final String STATUS_PENDING = "PENDING";
-    private static final String STATUS_APPROVED = "APPROVED";
-    private static final String STATUS_REJECTED = "REJECTED";
-    private static final String STATUS_FRAUD_DETECTED = "FRAUD_DETECTED";
-    private static final String FRAUD_CHECK_STATUS_APPROVED = "APPROVED";
-    private static final String FRAUD_CHECK_STATUS_REJECTED = "REJECTED";
 
     private final LoanRepositoryPort loanRepository;
-    private final FraudCheckPort fraudCheckPort;
-    private final RiskReportPort riskReportPort;
+    private final CustomerRepositoryPort customerRepository;
+    private final PaymentRepositoryPort paymentRepository;
+    private final FraudCheckRepositoryPort fraudCheckRepository;
+    private final RiskReportRepositoryPort riskReportRepository;
+    private final FraudEnginePort fraudEngine;
+    private final CreditBureauPort creditBureau;
+    private final Clock clock;
 
     public LoanUseCase(LoanRepositoryPort loanRepository,
-                       FraudCheckPort fraudCheckPort,
-                       RiskReportPort riskReportPort) {
+                       CustomerRepositoryPort customerRepository,
+                       PaymentRepositoryPort paymentRepository,
+                       FraudCheckRepositoryPort fraudCheckRepository,
+                       RiskReportRepositoryPort riskReportRepository,
+                       FraudEnginePort fraudEngine,
+                       CreditBureauPort creditBureau,
+                       Clock clock) {
         this.loanRepository = loanRepository;
-        this.fraudCheckPort = fraudCheckPort;
-        this.riskReportPort = riskReportPort;
+        this.customerRepository = customerRepository;
+        this.paymentRepository = paymentRepository;
+        this.fraudCheckRepository = fraudCheckRepository;
+        this.riskReportRepository = riskReportRepository;
+        this.fraudEngine = fraudEngine;
+        this.creditBureau = creditBureau;
+        this.clock = clock;
     }
 
     @Transactional
-    public Loan createLoan(String customerId, BigDecimal amount, int termMonths,
-                          String purpose, String customerFirstName, String customerLastName,
-                          String customerEmail, int customerCreditScore) {
-        log.info("Iniciando proceso de creación de préstamo para cliente: {}", customerId);
+    public Loan apply(ApplyForLoanCommand command) {
+        if (customerRepository.findById(command.customerId()).isEmpty()) {
+            throw new ResourceNotFoundException("Cliente", command.customerId());
+        }
+        if (command.agentId() != null && !loanRepository.agentExists(command.agentId())) {
+            throw new ResourceNotFoundException("Agente", command.agentId());
+        }
+        Instant now = clock.instant();
+        Loan loan = loanRepository.save(Loan.apply(command.customerId(), command.agentId(),
+                command.principalAmount(), command.termMonths(), command.annualInterestRate(),
+                command.purpose(), now));
+        loanRepository.recordStatusChange(
+                new LoanStatusChange(loan.id(), null, LoanStatus.PENDING, "Solicitud registrada", now));
+        log.info("Solicitud {} registrada para cliente {}", loan.id(), loan.customerId());
+        return loan;
+    }
 
-        Customer customer = new Customer(
-            UUID.fromString(customerId),
-            customerFirstName,
-            customerLastName,
-            customerEmail,
-            customerCreditScore,
-            LocalDate.now()
-        );
+    /**
+     * Consulta (o reutiliza) el reporte del buró, ejecuta el motor
+     * antifraude y decide. La fila del préstamo se bloquea para que dos
+     * evaluaciones concurrentes no decidan dos veces.
+     */
+    @Transactional
+    public LoanDetails evaluate(Long loanId) {
+        Loan loan = lockLoan(loanId);
+        if (loan.status() != LoanStatus.PENDING) {
+            throw new BusinessRuleException("Solo se evalúan solicitudes PENDING; estado actual: " + loan.status());
+        }
+        Customer customer = customerRepository.findById(loan.customerId())
+                .orElseThrow(() -> new ResourceNotFoundException("Cliente", loan.customerId()));
+        Instant now = clock.instant();
 
-        Loan loan = new Loan(
-            UUID.randomUUID(),
-            customer,
-            amount,
-            termMonths,
-            purpose,
-            STATUS_PENDING,
-            LocalDate.now(),
-            LocalDate.now().plusMonths(termMonths),
-            amount,
-            null,
-            null
-        );
+        RiskReport report = riskReportRepository.findLatestByCustomerId(customer.id())
+                .filter(existing -> existing.isValidAt(now, RISK_REPORT_MAX_AGE))
+                .orElseGet(() -> riskReportRepository.save(creditBureau.requestReport(customer)));
 
-        Loan savedLoan = loanRepository.save(loan);
-        log.info("Préstamo {} creado con estado inicial: {}", savedLoan.id(), savedLoan.status());
+        FraudCheck fraudCheck = fraudCheckRepository.save(fraudEngine.evaluate(loan, customer, report));
 
-        return savedLoan;
+        Decision decision = decide(loan, customer, report, fraudCheck);
+        Loan decided = changeStatus(loan.withRiskReport(report.id()), decision.status(), decision.reason(), now);
+        log.info("Solicitud {} evaluada: {} ({})", loanId, decision.status(), decision.reason());
+        return toDetails(decided, outstandingPrincipal(decided), fraudCheck, report);
     }
 
     @Transactional
-    public Loan processFraudCheck(UUID loanId) {
-        log.info("Iniciando verificación antifraude para préstamo: {}", loanId);
-
-        Optional<Loan> loanOpt = loanRepository.findById(loanId);
-        if (loanOpt.isEmpty()) {
-            log.error("Préstamo no encontrado: {}", loanId);
-            throw new IllegalArgumentException("Préstamo no encontrado: " + loanId);
-        }
-
-        Loan loan = loanOpt.get();
-        if (!STATUS_PENDING.equals(loan.status())) {
-            log.warn("Préstamo {} no está en estado PENDING, estado actual: {}", loanId, loan.status());
-            throw new IllegalStateException("El préstamo no puede ser procesado en estado: " + loan.status());
-        }
-
-        FraudCheck fraudCheck = fraudCheckPort.executeFraudCheck(loan);
-        FraudCheck savedCheck = fraudCheckPort.save(fraudCheck);
-
-        Loan updatedLoan;
-        if (FRAUD_CHECK_STATUS_REJECTED.equals(savedCheck.status())) {
-            updatedLoan = loan
-                .withFraudCheckId(savedCheck.id())
-                .withStatus(STATUS_FRAUD_DETECTED);
-            log.warn("Fraude detectado en préstamo {}: tipo={}, score={}",
-                loanId, savedCheck.fraudType(), savedCheck.fraudScore());
-        } else {
-            updatedLoan = loan
-                .withFraudCheckId(savedCheck.id())
-                .withStatus(STATUS_APPROVED);
-            log.info("Verificación antifraude aprobada para préstamo: {}", loanId);
-        }
-
-        return loanRepository.update(updatedLoan);
+    public Loan disburse(Long loanId) {
+        Loan loan = lockLoan(loanId);
+        return changeStatus(loan, LoanStatus.DISBURSED, "Desembolso realizado", clock.instant());
     }
 
+    /**
+     * Registra un pago: primero cubre el interés del periodo sobre el saldo
+     * vigente y el resto amortiza capital. El saldo no se almacena; se
+     * deriva de los pagos.
+     */
     @Transactional
-    public RiskReport generateRiskReport(UUID loanId) {
-        log.info("Generando informe de riesgo para préstamo: {}", loanId);
-
-        Optional<Loan> loanOpt = loanRepository.findById(loanId);
-        if (loanOpt.isEmpty()) {
-            throw new IllegalArgumentException("Préstamo no encontrado: " + loanId);
+    public LoanDetails registerPayment(Long loanId, BigDecimal amount, LocalDate paymentDate) {
+        if (amount == null || amount.signum() <= 0) {
+            throw new BusinessRuleException("El monto del pago debe ser positivo");
         }
+        Loan loan = lockLoan(loanId);
+        if (loan.status() != LoanStatus.DISBURSED) {
+            throw new BusinessRuleException("Solo se reciben pagos de préstamos desembolsados; estado: " + loan.status());
+        }
+        BigDecimal outstanding = outstandingPrincipal(loan);
+        BigDecimal interestDue = outstanding.multiply(loan.monthlyRate()).setScale(2, RoundingMode.HALF_EVEN);
+        BigDecimal maxPayable = outstanding.add(interestDue);
+        if (amount.compareTo(maxPayable) > 0) {
+            throw new BusinessRuleException("El pago excede el saldo pendiente; máximo permitido: " + maxPayable);
+        }
+        BigDecimal interestPortion = amount.min(interestDue);
+        BigDecimal principalPortion = amount.subtract(interestPortion);
+        paymentRepository.save(new Payment(null, loanId, principalPortion, interestPortion, paymentDate,
+                PaymentType.INSTALLMENT, PaymentStatus.COMPLETED));
 
-        Loan loan = loanOpt.get();
-        RiskReport riskReport = riskReportPort.generateReport(loan);
-
-        Loan updatedLoan = loan.withRiskReportId(riskReport.id());
-        loanRepository.update(updatedLoan);
-
-        log.info("Informe de riesgo {} generado para préstamo: {}", riskReport.id(), loanId);
-        return riskReport;
+        BigDecimal newOutstanding = outstanding.subtract(principalPortion);
+        Loan current = loan;
+        if (newOutstanding.signum() == 0) {
+            current = changeStatus(loan, LoanStatus.PAID_OFF, "Saldo cancelado", clock.instant());
+        }
+        return toDetails(current, newOutstanding, fraudCheckRepository.findLatestByLoanId(loanId).orElse(null),
+                riskReportOf(current));
     }
 
     @Transactional(readOnly = true)
-    public Optional<Loan> findLoanById(UUID loanId) {
-        log.debug("Buscando préstamo por ID: {}", loanId);
-        return loanRepository.findById(loanId);
+    public LoanDetails getDetails(Long loanId) {
+        Loan loan = loanRepository.findById(loanId)
+                .orElseThrow(() -> new ResourceNotFoundException("Préstamo", loanId));
+        return toDetails(loan, outstandingPrincipal(loan),
+                fraudCheckRepository.findLatestByLoanId(loanId).orElse(null), riskReportOf(loan));
     }
 
     @Transactional(readOnly = true)
-    public List<Loan> findLoansByCustomerId(UUID customerId) {
-        log.debug("Buscando préstamos para cliente: {}", customerId);
+    public List<Loan> findByCustomer(Long customerId) {
         return loanRepository.findByCustomerId(customerId);
     }
 
     @Transactional(readOnly = true)
-    public List<Loan> findLoansByStatus(String status) {
-        log.debug("Buscando préstamos con estado: {}", status);
-        return loanRepository.findByStatus(status);
-    }
-
-    @Transactional
-    public Loan updateLoanStatus(UUID loanId, String newStatus) {
-        log.info("Actualizando estado del préstamo {} a: {}", loanId, newStatus);
-
-        Optional<Loan> loanOpt = loanRepository.findById(loanId);
-        if (loanOpt.isEmpty()) {
-            throw new IllegalArgumentException("Préstamo no encontrado: " + loanId);
-        }
-
-        Loan loan = loanOpt.get();
-        Loan updatedLoan = loan.withStatus(newStatus);
-        return loanRepository.update(updatedLoan);
-    }
-
-    @Transactional
-    public void makePayment(UUID loanId, BigDecimal amount) {
-        log.info("Procesando pago de {} para préstamo: {}", amount, loanId);
-
-        Optional<Loan> loanOpt = loanRepository.findById(loanId);
-        if (loanOpt.isEmpty()) {
-            throw new IllegalArgumentException("Préstamo no encontrado: " + loanId);
-        }
-
-        Loan loan = loanOpt.get();
-        BigDecimal currentBalance = loan.outstandingBalance();
-
-        if (amount.compareTo(currentBalance) > 0) {
-            log.warn("Monto del pago {} excede el saldo pendiente: {}", amount, currentBalance);
-            throw new IllegalArgumentException("El monto del pago excede el saldo pendiente");
-        }
-
-        BigDecimal newBalance = currentBalance.subtract(amount);
-        Loan updatedLoan = loan.withOutstandingBalance(newBalance);
-        loanRepository.update(updatedLoan);
-
-        log.info("Pago procesado. Nuevo saldo del préstamo {}: {}", loanId, newBalance);
+    public List<Loan> findByStatus(LoanStatus status) {
+        return loanRepository.findByStatus(status, MAX_LIST_SIZE);
     }
 
     @Transactional(readOnly = true)
-    public List<Loan> findAllLoans() {
-        log.debug("Obteniendo todos los préstamos");
-        return loanRepository.findAll();
+    public List<LoanStatusChange> statusHistory(Long loanId) {
+        if (loanRepository.findById(loanId).isEmpty()) {
+            throw new ResourceNotFoundException("Préstamo", loanId);
+        }
+        return loanRepository.findStatusHistory(loanId);
     }
 
-    @Transactional
-    public void deleteLoan(UUID loanId) {
-        log.info("Eliminando préstamo: {}", loanId);
-        loanRepository.deleteById(loanId);
+    private Decision decide(Loan loan, Customer customer, RiskReport report, FraudCheck fraudCheck) {
+        if (fraudCheck.result() == FraudResult.REJECTED) {
+            return new Decision(LoanStatus.REJECTED, "Rechazada por el motor antifraude: " + fraudCheck.fraudType());
+        }
+        if (report.riskLevel() == RiskLevel.HIGH) {
+            return new Decision(LoanStatus.REJECTED, "Riesgo alto según buró (score " + report.score() + ")");
+        }
+        FinancialProfile profile = customer.financialProfile();
+        if (profile == null) {
+            return new Decision(LoanStatus.UNDER_REVIEW, "Cliente sin perfil financiero: requiere análisis manual");
+        }
+        BigDecimal capacity = profile.disposableIncome().multiply(MAX_INSTALLMENT_TO_DISPOSABLE_INCOME);
+        if (loan.monthlyInstallment().compareTo(capacity) > 0) {
+            return new Decision(LoanStatus.REJECTED, "La cuota supera el 40% del ingreso disponible");
+        }
+        if (fraudCheck.result() == FraudResult.MANUAL_REVIEW) {
+            return new Decision(LoanStatus.UNDER_REVIEW, "El motor antifraude solicita revisión manual");
+        }
+        return new Decision(LoanStatus.APPROVED, "Aprobada automáticamente");
+    }
+
+    private Loan changeStatus(Loan loan, LoanStatus target, String reason, Instant now) {
+        Loan saved = loanRepository.save(loan.transitionTo(target, now));
+        loanRepository.recordStatusChange(new LoanStatusChange(saved.id(), loan.status(), target, reason, now));
+        return saved;
+    }
+
+    private Loan lockLoan(Long loanId) {
+        return loanRepository.findByIdForUpdate(loanId)
+                .orElseThrow(() -> new ResourceNotFoundException("Préstamo", loanId));
+    }
+
+    private BigDecimal outstandingPrincipal(Loan loan) {
+        return loan.principalAmount().subtract(paymentRepository.sumCompletedPrincipalByLoanId(loan.id()));
+    }
+
+    private RiskReport riskReportOf(Loan loan) {
+        return loan.riskReportId() == null ? null : riskReportRepository.findById(loan.riskReportId()).orElse(null);
+    }
+
+    private LoanDetails toDetails(Loan loan, BigDecimal outstanding, FraudCheck fraudCheck, RiskReport report) {
+        return new LoanDetails(loan, loan.monthlyInstallment(), outstanding, fraudCheck, report);
+    }
+
+    private record Decision(LoanStatus status, String reason) {
     }
 }

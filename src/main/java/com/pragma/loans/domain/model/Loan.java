@@ -1,152 +1,90 @@
 package com.pragma.loans.domain.model;
 
+import com.pragma.loans.domain.exception.BusinessRuleException;
+
 import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.util.UUID;
+import java.math.MathContext;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.util.Objects;
 
-import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Positive;
-import jakarta.validation.constraints.Size;
-
+/**
+ * Solicitud de préstamo. Solo guarda hechos propios de la solicitud y las
+ * claves de cliente, agente y reporte de riesgo. La cuota mensual y el total
+ * a pagar se DERIVAN de (principal, plazo, tasa); no se almacenan.
+ */
 public record Loan(
-    @NotNull
-    UUID loanId,
-    
-    @NotNull
-    UUID customerId,
-    
-    @NotNull
-    @DecimalMin(value = "0.0", inclusive = false)
-    BigDecimal amount,
-    
-    @NotNull
-    @Positive
-    Integer termMonths,
-    
-    @NotNull
-    @DecimalMin(value = "0.0", inclusive = false)
-    BigDecimal interestRate,
-    
-    @NotNull
-    LocalDate startDate,
-    
-    @NotNull
-    @Size(min = 3, max = 20)
-    String status,
-    
-    @NotNull
-    LocalDate createdAt,
-    
-    @NotNull
-    LocalDate updatedAt,
-    
-    @NotNull
-    String loanPurpose,
-    
-    @DecimalMin(value = "0.0")
-    BigDecimal outstandingBalance,
-    
-    UUID fraudCheckId,
-    
-    UUID riskReportId
-) {
+        Long id,
+        Long customerId,
+        Long agentId,
+        Long riskReportId,
+        BigDecimal principalAmount,
+        int termMonths,
+        BigDecimal annualInterestRate,
+        String purpose,
+        LoanStatus status,
+        Instant applicationDate,
+        Instant approvalDate,
+        Instant disbursementDate,
+        Long version) {
+
+    private static final MathContext MC = MathContext.DECIMAL64;
+    private static final BigDecimal TWELVE = BigDecimal.valueOf(12);
+
     public Loan {
-        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("Loan amount must be positive");
+        Objects.requireNonNull(customerId, "customerId");
+        Objects.requireNonNull(principalAmount, "principalAmount");
+        Objects.requireNonNull(annualInterestRate, "annualInterestRate");
+        Objects.requireNonNull(status, "status");
+        Objects.requireNonNull(applicationDate, "applicationDate");
+        if (principalAmount.signum() <= 0) {
+            throw new IllegalArgumentException("El monto debe ser positivo");
         }
-        if (termMonths <= 0) {
-            throw new IllegalArgumentException("Term months must be positive");
+        if (termMonths < 1 || termMonths > 360) {
+            throw new IllegalArgumentException("El plazo debe estar entre 1 y 360 meses");
         }
-        if (interestRate.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("Interest rate must be positive");
-        }
-        if (startDate.isAfter(LocalDate.now())) {
-            throw new IllegalArgumentException("Start date cannot be in the future");
-        }
-        if (createdAt.isAfter(LocalDate.now())) {
-            throw new IllegalArgumentException("Created date cannot be in the future");
-        }
-        if (updatedAt.isBefore(createdAt)) {
-            throw new IllegalArgumentException("Updated date cannot be before created date");
-        }
-        if (outstandingBalance.compareTo(amount) > 0) {
-            throw new IllegalArgumentException("Outstanding balance cannot exceed loan amount");
+        if (annualInterestRate.signum() < 0 || annualInterestRate.compareTo(BigDecimal.ONE) >= 0) {
+            throw new IllegalArgumentException("La tasa anual se expresa como fracción en [0, 1)");
         }
     }
-    
-    public Loan withStatus(String newStatus) {
-        return new Loan(
-            this.loanId,
-            this.customerId,
-            this.amount,
-            this.termMonths,
-            this.interestRate,
-            this.startDate,
-            newStatus,
-            this.createdAt,
-            LocalDate.now(),
-            this.loanPurpose,
-            this.outstandingBalance,
-            this.fraudCheckId,
-            this.riskReportId
-        );
+
+    public static Loan apply(Long customerId, Long agentId, BigDecimal principalAmount, int termMonths,
+                             BigDecimal annualInterestRate, String purpose, Instant now) {
+        return new Loan(null, customerId, agentId, null, principalAmount, termMonths, annualInterestRate,
+                purpose, LoanStatus.PENDING, now, null, null, null);
     }
-    
-    public Loan withFraudCheckId(UUID fraudCheckId) {
-        return new Loan(
-            this.loanId,
-            this.customerId,
-            this.amount,
-            this.termMonths,
-            this.interestRate,
-            this.startDate,
-            this.status,
-            this.createdAt,
-            this.updatedAt,
-            this.loanPurpose,
-            this.outstandingBalance,
-            fraudCheckId,
-            this.riskReportId
-        );
+
+    public BigDecimal monthlyRate() {
+        return annualInterestRate.divide(TWELVE, MC);
     }
-    
-    public Loan withRiskReportId(UUID riskReportId) {
-        return new Loan(
-            this.loanId,
-            this.customerId,
-            this.amount,
-            this.termMonths,
-            this.interestRate,
-            this.startDate,
-            this.status,
-            this.createdAt,
-            this.updatedAt,
-            this.loanPurpose,
-            this.outstandingBalance,
-            this.fraudCheckId,
-            riskReportId
-        );
-    }
-    
-    public Loan withOutstandingBalance(BigDecimal newBalance) {
-        if (newBalance.compareTo(amount) > 0) {
-            throw new IllegalArgumentException("Outstanding balance cannot exceed loan amount");
+
+    /** Cuota fija mensual (sistema francés): P·r / (1 − (1 + r)^−n). */
+    public BigDecimal monthlyInstallment() {
+        BigDecimal r = monthlyRate();
+        if (r.signum() == 0) {
+            return principalAmount.divide(BigDecimal.valueOf(termMonths), 2, RoundingMode.HALF_EVEN);
         }
-        return new Loan(
-            this.loanId,
-            this.customerId,
-            this.amount,
-            this.termMonths,
-            this.interestRate,
-            this.startDate,
-            this.status,
-            this.createdAt,
-            LocalDate.now(),
-            this.loanPurpose,
-            newBalance,
-            this.fraudCheckId,
-            this.riskReportId
-        );
+        BigDecimal growth = BigDecimal.ONE.add(r).pow(termMonths, MC);
+        BigDecimal discount = BigDecimal.ONE.subtract(BigDecimal.ONE.divide(growth, MC));
+        return principalAmount.multiply(r, MC).divide(discount, MC).setScale(2, RoundingMode.HALF_EVEN);
+    }
+
+    public BigDecimal totalPayable() {
+        return monthlyInstallment().multiply(BigDecimal.valueOf(termMonths));
+    }
+
+    public Loan transitionTo(LoanStatus target, Instant now) {
+        if (!status.canTransitionTo(target)) {
+            throw new BusinessRuleException("Transición inválida de " + status + " a " + target);
+        }
+        Instant approval = target == LoanStatus.APPROVED ? now : approvalDate;
+        Instant disbursement = target == LoanStatus.DISBURSED ? now : disbursementDate;
+        return new Loan(id, customerId, agentId, riskReportId, principalAmount, termMonths, annualInterestRate,
+                purpose, target, applicationDate, approval, disbursement, version);
+    }
+
+    public Loan withRiskReport(Long newRiskReportId) {
+        return new Loan(id, customerId, agentId, newRiskReportId, principalAmount, termMonths, annualInterestRate,
+                purpose, status, applicationDate, approvalDate, disbursementDate, version);
     }
 }
