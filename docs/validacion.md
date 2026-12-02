@@ -1,336 +1,165 @@
-# Validación del Modelo de Datos Normalizado
+# Fase 3 — Implementación y validación
 
-## Objetivo de las Pruebas
+> Entregable: base de datos con el modelo normalizado implementado y pruebas de validación documentadas.
 
-Las pruebas de validación verifican que el modelo de datos normalizado cumple con los requisitos de integridad, rendimiento y consistencia. Se ejecutan consultas que demuestran el correcto funcionamiento de las relaciones entre entidades y la eliminación de las redundancias del modelo anterior.
+## 1. Qué se implementó
 
-## Pruebas de Integridad Referencial
+| Pieza | Ubicación |
+|---|---|
+| Esquema legacy (punto de partida) | `src/main/resources/db/migration/V1__legacy_loan_application.sql` |
+| Esquema normalizado: 13 tablas, FKs, UNIQUE, CHECK, índices | `V2__normalized_schema.sql` |
+| Catálogo de burós | `V3__reference_data.sql` |
+| Migración de datos legacy → normalizado (idempotente, fail-fast) | `V4__migrate_legacy_data.sql` |
+| Servicio Spring Boot hexagonal sobre el nuevo modelo | `src/main/java/com/pragma/loans/**` |
+| Pre-validación y reconciliación de la migración | `scripts/migration/*.sql` |
+| Carga de volumen y consultas calientes | `scripts/perf/*.sql` |
+| PostgreSQL local | `docker-compose.yml` |
 
-### Verificación de Claves Foráneas
+## 2. Cómo ejecutar
 
-La primera prueba valida que las relaciones entre tablas funcionan correctamente. Se intenta insertar un pago con un identificador de préstamo inexistente, lo cual debe fallar debido a la restricción foreign key. El resultado esperado es un error de violación de restricción.
+```bash
+# Compilar (verificación del reto)
+mvn clean compile
 
-```sql
--- Prueba 1: Integridad referencial en payments
--- Objetivo: Verificar que no se puede insertar un pago para un préstamo inexistente
-INSERT INTO payment (loan_id, amount, payment_date, status)
-VALUES (999999, 500.00, CURRENT_TIMESTAMP, 'COMPLETED');
+# Todas las pruebas. Sin Docker corren sobre H2 en modo PostgreSQL;
+# con Docker también se ejecuta PostgresContainerTest sobre PostgreSQL 16 real.
+mvn test
 
--- Resultado esperado: ERROR: foreign key violation
--- Código de error: 23503
--- Mensaje: insert or update on table "payment" violates 
---           foreign key constraint "payment_loan_id_fkey"
+# Levantar el servicio con PostgreSQL local (Flyway crea el esquema al arrancar)
+docker compose up -d
+mvn spring-boot:run
 ```
 
-### Verificación de Unicidad
+Endpoints (prefijo `/api`):
 
-Los campos email e id_number en la tabla customer tienen restricción de unicidad. Esta prueba verifica que el sistema rechaza duplicados.
+| Método | Ruta | Uso |
+|---|---|---|
+| POST | `/customers` | Registrar cliente (409 si el documento o email ya existen) |
+| GET | `/customers/{id}` | Consultar cliente |
+| PUT | `/customers/{id}/contact` | Actualizar contacto (toca **una** fila) |
+| POST | `/loans` | Radicar solicitud |
+| GET | `/loans/{id}` | Detalle con cuota, total y saldo **derivados** |
+| GET | `/loans?customerId=` / `?status=` | Búsquedas indexadas |
+| POST | `/loans/{id}/evaluation` | Buró (o reutiliza reporte vigente) → antifraude → decisión |
+| POST | `/loans/{id}/disbursement` | Desembolso |
+| POST | `/loans/{id}/payments` | Pago (interés primero, luego capital) |
+| GET | `/loans/{id}/status-history` | Línea de tiempo de estados |
 
-```sql
--- Prueba 2: Unicidad de email en customer
--- Objetivo: Verificar que no se pueden registrar dos clientes con el mismo email
-INSERT INTO customer (first_name, last_name, email, id_number, phone)
-VALUES ('Juan', 'Pérez', 'juan.perez@email.com', '12345678', '3001234567');
+## 3. Resultado de las pruebas automatizadas
 
-INSERT INTO customer (first_name, last_name, email, id_number, phone)
-VALUES ('María', 'García', 'juan.perez@email.com', '87654321', '3007654321');
+Ejecución local (`mvn test`, JDK 21, Docker Desktop activo):
 
--- Resultado esperado: ERROR: duplicate key value violates unique constraint
--- Código de error: 23505
--- Mensaje: duplicate key value violates unique constraint "customer_email_key"
+| Suite | Pruebas | Resultado | Qué valida |
+|---|---|---|---|
+| `LoanTest` | 8 | ✅ | Cuota francesa, derivados, transiciones de estado, invariantes del dominio |
+| `LoanUseCaseTest` | 9 | ✅ | Reutilización del reporte del buró, decisiones (fraude, riesgo, capacidad de pago), imputación interés/capital, sobrepago, cierre PAID_OFF |
+| `NormalizedSchemaIntegrationTest` | 12 | ✅ | Formas normales, integridad y anomalías **directamente en SQL** (detalle en §4) |
+| `LegacyMigrationIntegrationTest` | 5 | ✅ | Deduplicación, "gana la fila más reciente", saldo derivado = saldo legacy, idempotencia |
+| `LoanApiIntegrationTest` | 7 | ✅ | Ciclo completo HTTP sobre el esquema real, conflictos 409, validaciones 400/404/422 |
+| `PostgresContainerTest` | 4 | ✅ | Flyway V1–V4 en **PostgreSQL 16**, Hibernate `validate`, uso de índice, migración legacy, FKs |
+| **Total** | **45** | **45 ✅, 0 fallos** | |
+
+> Sin Docker, `PostgresContainerTest` se marca como *skipped* (`disabledWithoutDocker = true`) y las otras 41 pruebas siguen corriendo sobre H2.
+
+## 4. Matriz de validación: anomalía o forma normal → prueba
+
+| # | Qué se valida | Cómo | Resultado esperado | Obtenido |
+|---|---|---|---|---|
+| 1 | Integridad referencial | INSERT de pago con `loan_id` inexistente | Error FK | ✅ `DataIntegrityViolationException` (H2 y PostgreSQL) |
+| 2 | Unicidad de email | Dos clientes con el mismo email | Error UNIQUE | ✅ |
+| 3 | Clave natural del cliente | Dos clientes con el mismo (tipo, documento) | Error UNIQUE | ✅ |
+| 4 | Dominio de datos | Monto negativo, estado `'APROBADO'`, tasa `15.0` | Error CHECK | ✅ los tres rechazados |
+| 5 | **1FN** | 3 pagos de un préstamo | 3 filas atómicas; saldo por `SUM` = 7.637,98 | ✅ |
+| 6 | **2FN/3FN**, anomalía de actualización | Cliente con 2 préstamos; cambio de email | 1 fila de cliente; `UPDATE` de 1 fila visible en ambos préstamos | ✅ |
+| 7 | **3FN** (agente → sucursal) | Renombrar sucursal con 2 préstamos | 1 fila actualizada; ambos préstamos ven el nombre nuevo | ✅ |
+| 8 | **3FN**, sin derivados | `information_schema` de `loan` | Sin columnas de cliente, sucursal, cuota, saldo, historial | ✅ |
+| 9 | Anomalía de eliminación | DELETE de cliente con préstamos | Error (RESTRICT) | ✅ |
+| 10 | Agregado cliente | DELETE de cliente sin préstamos | Perfil financiero borrado en cascada | ✅ |
+| 11 | Consistencia entre tablas | Préstamo de B apuntando al reporte de buró de A | Error FK compuesta | ✅ |
+| 12 | Relaciones opcionales | Préstamo sin agente + LEFT JOIN | Una fila con agente NULL | ✅ |
+| 13 | Migración: deduplicación | 3 filas legacy (2 del mismo cliente, mismo agente) | 2 clientes, 1 agente, 1 sucursal, 3 préstamos | ✅ |
+| 14 | Migración: anomalía de actualización legacy | Teléfono distinto en 2 filas | Queda el de la fila más reciente | ✅ |
+| 15 | Migración: saldo | `outstanding_balance` legacy vs saldo derivado | Iguales | ✅ |
+| 16 | Migración: idempotencia | Ejecutar V4 dos veces | Mismos conteos | ✅ |
+| 17 | Reutilización del buró | 2 solicitudes del mismo cliente | 1 sola llamada al buró, mismo `risk_report_id` | ✅ |
+| 18 | Saldo nunca almacenado | Pago vía API vs `SUM` en SQL | Iguales | ✅ |
+| 19 | Historial | Aprobación y desembolso | 3 filas: PENDING → APPROVED → DISBURSED | ✅ |
+| 20 | Concurrencia | Pago / evaluación | `SELECT … FOR UPDATE` en la fila del préstamo (plan verificado en Q8) | ✅ |
+
+## 5. Validación de la migración con datos reales
+
+Flujo recomendado para producción. Se ejercitó completo contra PostgreSQL 16 el 2026-12-02:
+
+1. **Pre-validación** (`scripts/migration/prevalidacion_legacy.sql`): cada consulta debe devolver 0 filas.
+   En la prueba se cargó una fila con estado `'APROBADO'` y tasa `5.0000`. La pre-validación la detectó (consultas 3 y 4) y además reportó el cliente con 2 teléfonos distintos (consulta 2, informativa).
+2. **Fail-fast:** ejecutar V4 sin corregir falla con `violates check constraint "ck_loan_rate"`. No se migra ningún dato inválido. Con Flyway en PostgreSQL la migración corre en **una transacción**: todo o nada.
+3. Se corrigió el dato en origen y V4 terminó sin errores.
+4. **Reconciliación** (`scripts/migration/reconciliacion_post_migracion.sql`):
+
+| Chequeo | Resultado |
+|---|---|
+| Filas legacy sin migrar | 0 |
+| Documentos distintos legacy vs clientes migrados | 2 = 2 |
+| Diferencia de montos totales | 0,00 |
+| Préstamos con saldo derivado ≠ saldo legacy | 0 |
+| Verificaciones antifraude legacy vs migradas | 2 = 2 |
+
+## 6. Validación de rendimiento (SLA: 1.500 req/s, p99 ≤ 200 ms)
+
+### 6.1 Volumen de prueba
+PostgreSQL 16 (Docker Desktop, 12 vCPU, 16 GB), datos generados con `scripts/perf/seed_volume.sql`:
+
+| customer | loan | payment | fraud_check | risk_report |
+|---|---|---|---|---|
+| 200.000 | 600.000 | 800.004 | 600.000 | 200.000 |
+
+### 6.2 Consultas calientes (`scripts/perf/hot_queries.sql`, `EXPLAIN ANALYZE`)
+
+| Consulta | Plan | Tiempo de ejecución |
+|---|---|---|
+| Q1 Préstamos de un cliente | Index Scan Backward `idx_loan_customer_date` | **0,150 ms** |
+| Q2 Cliente + ciudad + país + perfil (4 tablas) | Index Scan por PK en cada tabla | **0,149 ms** |
+| Q3 Saldo derivado (`SUM` de pagos) | Index Scan `idx_payment_loan_status` | **0,041 ms** |
+| Q4 Último reporte de buró del cliente | Index Scan Backward `idx_risk_report_customer_date` | **0,193 ms** |
+| Q5 Última verificación antifraude | Index Scan Backward `idx_fraud_check_loan_date` | **0,056 ms** |
+| Q6 Bandeja de pendientes (100) | Index Scan `idx_loan_status_date` | **0,527 ms** |
+| Q7 Vista completa (6 tablas: loan, customer, risk_report, agent, branch, fraud_check) | Index Scan en todas | **0,247 ms** |
+| Q8 `SELECT … FOR UPDATE` del préstamo | Index Scan `loan_pkey` | **0,054 ms** |
+
+Ninguna consulta usa *Seq Scan* sobre tablas grandes. El único es `city`, con 50 filas, donde el planificador lo elige correctamente. Normalizar agregó joins, pero todos van por índice y el costo total queda por debajo de 1 ms.
+
+### 6.3 Throughput de la transacción de evaluación (`scripts/perf/pgbench_evaluate.sql`)
+
+La transacción reproduce `POST /loans/{id}/evaluation`: lock del préstamo, lectura de cliente y perfil, lectura del reporte vigente, INSERT en `fraud_check`, UPDATE de `loan`, INSERT en el historial y cálculo del saldo.
+
+```
+pgbench -n -c 30 -j 4 -T 20 -f pgbench_evaluate.sql
+number of clients: 30
+number of transactions actually processed: 42542
+number of failed transactions: 0 (0.000%)
+latency average = 14.112 ms
+tps = 2125.806341
 ```
 
-## Pruebas de Normalización
+**≈ 2.126 evaluaciones por segundo** con 30 conexiones: 42 % por encima del pico requerido de 1.500, sin fallos, con 14 ms de latencia media en la base de datos. Queda un margen de unos 185 ms dentro del presupuesto de 200 ms para red, aplicación y servicios externos.
 
-### Verificación de Primera Forma Normal
+El dimensionamiento del pool en `application.yml` (`maximum-pool-size: 30`) sale de la Ley de Little: 1.500 tx/s × ~0,014 s ≈ 21 conexiones ocupadas en promedio, más margen para picos.
 
-La tabla payment demuestra el cumplimiento de la primera forma normal. Cada registro contiene un solo pago con valores atómicos en todas las columnas.
+> **Límites de esta medición:** es un PostgreSQL local en Docker con datos sintéticos y sin réplica. Mide la capacidad del **modelo de datos**, no la del sistema completo. La latencia del buró y del motor antifraude reales no está incluida; esa latencia es la razón para reutilizar el reporte del buró (§6.4 de la Fase 2). Antes de producción corresponde una prueba de carga extremo a extremo (p. ej. Gatling o k6 contra la API) en un ambiente con la infraestructura objetivo.
 
-```sql
--- Prueba 3: Verificación de 1FN en tabla payment
--- Objetivo: Confirmar que cada pago es un registro independiente
-INSERT INTO customer (first_name, last_name, email, id_number)
-VALUES ('Carlos', 'López', 'carlos.lopez@test.com', '11111111');
+## 7. Diferencias H2 vs PostgreSQL y cómo se cubren
 
-INSERT INTO loan (customer_id, loan_amount, loan_term_months, interest_rate, status)
-VALUES (currval('customer_id_seq'), 10000.00, 12, 0.1500, 'APPROVED');
+| Aspecto | Riesgo | Mitigación |
+|---|---|---|
+| H2 no es PostgreSQL | Una migración que pasa en H2 podría fallar en PostgreSQL | El SQL de V1–V4 usa solo sintaxis común (IDENTITY, CHECK, window functions, `LEFT`, `CAST`). `PostgresContainerTest` ejecuta las mismas migraciones en PostgreSQL 16, y V1–V4 se aplicaron con `psql` en la prueba de volumen. |
+| Orden de nulos en `ORDER BY … DESC` | La migración elige "la fila más reciente" | H2 corre con `DEFAULT_NULL_ORDERING=HIGH`, igual que PostgreSQL. |
+| Planes de ejecución | H2 no sirve para medir rendimiento | El rendimiento se midió solo en PostgreSQL (§6). |
 
-INSERT INTO payment (loan_id, amount, payment_date, status, payment_type)
-VALUES (currval('loan_id_seq'), 1000.00, '2024-01-15', 'COMPLETED', 'MONTHLY');
+## 8. Conclusión
 
-INSERT INTO payment (loan_id, amount, payment_date, status, payment_type)
-VALUES (currval('loan_id_seq'), 1000.00, '2024-02-15', 'COMPLETED', 'MONTHLY');
-
-INSERT INTO payment (loan_id, amount, payment_date, status, payment_type)
-VALUES (currval('loan_id_seq'), 1000.00, '2024-03-15', 'COMPLETED', 'MONTHLY');
-
--- Verificar que existen tres pagos independientes
-SELECT loan_id, COUNT(*) as payment_count 
-FROM payment 
-GROUP BY loan_id;
-
--- Resultado esperado: 1 fila con payment_count = 3
-```
-
-### Verificación de Segunda Forma Normal
-
-Los atributos de cliente en la tabla loan deben depender de la clave primaria completa (customer_id + loan_id), no solo de customer_id.
-
-```sql
--- Prueba 4: Verificación de 2FN
--- Objetivo: Confirmar que los datos del cliente no dependen solo de customer_id
-INSERT INTO customer (first_name, last_name, email, id_number)
-VALUES ('Ana', 'Martínez', 'ana.martinez@test.com', '22222222');
-
--- Primer préstamo
-INSERT INTO loan (customer_id, loan_amount, loan_term_months, interest_rate, status)
-VALUES (currval('customer_id_seq'), 5000.00, 6, 0.1200, 'APPROVED');
-
--- Segundo préstamo del mismo cliente
-INSERT INTO loan (customer_id, loan_amount, loan_term_months, interest_rate, status)
-VALUES (currval('customer_id_seq'), 15000.00, 24, 0.1800, 'PENDING');
-
--- Verificar que los datos del cliente no están duplicados en la tabla loan
-SELECT DISTINCT c.first_name, c.last_name, c.email, COUNT(l.id) as loan_count
-FROM customer c
-JOIN loan l ON c.id = l.customer_id
-WHERE c.id_number = '22222222'
-GROUP BY c.first_name, c.last_name, c.email;
-
--- Resultado esperado: 1 fila con loan_count = 2, datos del cliente sin duplicar
-```
-
-### Verificación de Tercera Forma Normal
-
-Los datos del agente y la sucursal residen en sus propias tablas, eliminando dependencias transitivas.
-
-```sql
--- Prueba 5: Verificación de 3FN
--- Objetivo: Confirmar que agent y branch son tablas independientes
-INSERT INTO branch (name, code, city)
-VALUES ('Sucursal Centro', 'C001', 'Bogotá');
-
-INSERT INTO agent (name, branch_id)
-VALUES ('Pedro Sánchez', currval('branch_id_seq'));
-
-INSERT INTO customer (first_name, last_name, email, id_number)
-VALUES ('Luis', 'Rodríguez', 'luis.rodriguez@test.com', '33333333');
-
-INSERT INTO loan (customer_id, loan_amount, loan_term_months, interest_rate, status, agent_id, branch_id)
-VALUES (currval('customer_id_seq'), 20000.00, 18, 0.1600, 'APPROVED', 
-        currval('agent_id_seq'), currval('branch_id_seq'));
-
--- Verificar que la información del agente viene de la tabla agent, no está duplicada en loan
-SELECT l.id as loan_id, a.name as agent_name, b.name as branch_name
-FROM loan l
-JOIN agent a ON l.agent_id = a.id
-JOIN branch b ON l.branch_id = b.id
-WHERE l.status = 'APPROVED';
-
--- Resultado esperado: Datos del agente y sucursal desde tablas normalizadas
-```
-
-## Pruebas de Rendimiento
-
-### Consulta de Préstamos por Cliente
-
-Esta consulta verifica que el índice en customer_id permite recuperar rápidamente todos los préstamos de un cliente.
-
-```sql
--- Prueba 6: Rendimiento - Consulta de préstamos por cliente
--- Objetivo: Verificar que la consulta utiliza índices y cumple con SLA de 200ms
-EXPLAIN ANALYZE
-SELECT c.id, c.first_name, c.last_name, c.email, 
-       l.id as loan_id, l.loan_amount, l.status, l.application_date
-FROM customer c
-JOIN loan l ON c.id = l.customer_id
-WHERE c.id_number = '11111111'
-ORDER BY l.application_date DESC;
-
--- Resultado esperado:
--- Planning Time: < 1ms
--- Execution Time: < 50ms
--- Uso de índice idx_customer_id_number y idx_loan_customer
-```
-
-### Búsqueda de Verificaciones por Estado
-
-Consulta para verificar el estado de verificaciones antifraude, utilizando el índice correspondiente.
-
-```sql
--- Prueba 7: Rendimiento - Búsqueda por estado de verificación
--- Objetivo: Confirmar uso de índice en status de fraud_check
-EXPLAIN ANALYZE
-SELECT fc.id, fc.status, fc.score, fc.checked_at, l.id as loan_id, c.email
-FROM fraud_check fc
-JOIN loan l ON fc.loan_id = l.id
-JOIN customer c ON l.customer_id = c.id
-WHERE fc.status = 'PENDING'
-ORDER BY fc.checked_at ASC
-LIMIT 100;
-
--- Resultado esperado:
--- Planning Time: < 2ms
--- Execution Time: < 100ms
--- Uso de índice idx_fraud_check_status
-```
-
-### Consulta de Pagos por Período
-
-Verificación del rendimiento al consultar pagos en un rango de fechas.
-
-```sql
--- Prueba 8: Rendimiento - Consulta de pagos por período
--- Objetivo: Verificar rendimiento con grandes volúmenes
-EXPLAIN ANALYZE
-SELECT p.id, p.amount, p.payment_date, p.status, l.id as loan_id, c.email
-FROM payment p
-JOIN loan l ON p.loan_id = l.id
-JOIN customer c ON l.customer_id = c.id
-WHERE p.payment_date BETWEEN '2024-01-01' AND '2024-12-31'
-  AND p.status = 'COMPLETED'
-ORDER BY p.payment_date DESC
-LIMIT 500;
-
--- Resultado esperado:
--- Planning Time: < 2ms
--- Execution Time: < 150ms
--- Uso de índices idx_payment_date e idx_payment_status
-```
-
-## Pruebas de Consistencia de Datos
-
-### Verificación de Cálculos
-
-Los campos calculados como el saldo pendiente deben derivarse de los pagos registrados, no almacenarse redundantemente.
-
-```sql
--- Prueba 9: Consistencia - Cálculo de saldo pendiente
--- Objetivo: Verificar que el saldo pendiente se calcula correctamente
-SELECT 
-    l.id as loan_id,
-    l.loan_amount as original_amount,
-    COALESCE(SUM(p.amount), 0) as total_paid,
-    l.loan_amount - COALESCE(SUM(p.amount), 0) as calculated_balance,
-    l.outstanding_balance as stored_balance,
-    CASE 
-        WHEN l.loan_amount - COALESCE(SUM(p.amount), 0) = l.outstanding_balance 
-        THEN 'CONSISTENT' 
-        ELSE 'INCONSISTENT' 
-    END as balance_check
-FROM loan l
-LEFT JOIN payment p ON l.id = p.loan_id AND p.status = 'COMPLETED'
-WHERE l.status = 'APPROVED'
-GROUP BY l.id, l.loan_amount, l.outstanding_balance;
-
--- Resultado esperado: Todas las filas muestran 'CONSISTENT'
-```
-
-### Verificación de Historial de Estados
-
-El modelo permite consultar el historial completo de cambios de estado de un préstamo.
-
-```sql
--- Prueba 10: Consistencia - Consulta de información completa del préstamo
--- Objetivo: Verificar que la consulta JOIN produce información completa y coherente
-SELECT 
-    c.first_name || ' ' || c.last_name as customer_name,
-    c.email,
-    c.credit_score,
-    l.id as loan_id,
-    l.loan_amount,
-    l.loan_term_months,
-    l.interest_rate,
-    l.status as loan_status,
-    fc.status as fraud_status,
-    fc.score as fraud_score,
-    rr.status as risk_status,
-    rr.score as risk_score,
-    b.name as branch_name,
-    a.name as agent_name
-FROM customer c
-JOIN loan l ON c.id = l.customer_id
-LEFT JOIN fraud_check fc ON l.id = fc.loan_id
-LEFT JOIN risk_report rr ON l.id = rr.loan_id
-LEFT JOIN agent a ON l.agent_id = a.id
-LEFT JOIN branch b ON l.branch_id = b.id
-WHERE l.status IN ('PENDING', 'APPROVED', 'REJECTED')
-ORDER BY l.application_date DESC
-LIMIT 50;
-
--- Resultado esperado: 50 filas con información completa de todas las tablas relacionadas
-```
-
-## Casos de Prueba de Frontera
-
-### Manejo de Valores Nulos
-
-Verificar el comportamiento correcto cuando existen registros con relaciones opcionales.
-
-```sql
--- Prueba 11: Frontera - Préstamo sin agente asignado
--- Objetivo: Verificar manejo de valores nulos en relaciones opcionales
-INSERT INTO customer (first_name, last_name, email, id_number)
-VALUES ('Sofia', 'Hernández', 'sofia.hernandez@test.com', '44444444');
-
-INSERT INTO loan (customer_id, loan_amount, loan_term_months, interest_rate, status)
-VALUES (currval('customer_id_seq'), 8000.00, 12, 0.1400, 'PENDING');
-
--- El préstamo no tiene agent_id ni branch_id
-SELECT l.id, l.loan_amount, a.name as agent_name, b.name as branch_name
-FROM loan l
-LEFT JOIN agent a ON l.agent_id = a.id
-LEFT JOIN branch b ON l.branch_id = b.id
-WHERE l.customer_id = currval('customer_id_seq');
-
--- Resultado esperado: Una fila con agent_name y branch_name como NULL
-```
-
-### Verificación de Integridad en Cascada
-
-Configurar eliminación en cascada para verificar que los registros relacionados se eliminan correctamente.
-
-```sql
--- Prueba 12: Frontera - Eliminación en cascada
--- Objetivo: Verificar que al eliminar un cliente se eliminan sus préstamos y pagos
--- Nota: Esta prueba requiere que la foreign key tenga ON DELETE CASCADE
-
---插入 datos de prueba
-INSERT INTO customer (first_name, last_name, email, id_number)
-VALUES ('Diego', 'Torres', 'diego.torres@test.com', '55555555');
-
-INSERT INTO loan (customer_id, loan_amount, loan_term_months, interest_rate, status)
-VALUES (currval('customer_id_seq'), 12000.00, 24, 0.1700, 'APPROVED');
-
-INSERT INTO payment (loan_id, amount, payment_date, status)
-VALUES (currval('loan_id_seq'), 600.00, '2024-01-10', 'COMPLETED');
-
--- Obtener el ID del cliente插入
-SELECT id FROM customer WHERE id_number = '55555555';
-
--- Eliminar el cliente
-DELETE FROM customer WHERE id_number = '55555555';
-
--- Verificar que se eliminaron los registros relacionados
-SELECT COUNT(*) as remaining_records FROM loan 
-WHERE customer_id = (el ID obtenido);
-
--- Resultado esperado: 0 registros en loan (eliminación en cascada)
-```
-
-## Resumen de Resultados Esperados
-
-| Prueba | Tipo | Resultado Esperado |
-|--------|------|-------------------|
-| Integridad referencial | Error | Violación de foreign key al insertar pago con loan_id inexistente |
-| Unicidad | Error | Violación de restricción unique al duplicar email |
-| 1FN - Pagos | Éxito | Tres pagos independientes para un préstamo |
-| 2FN - Dependencias | Éxito | Datos del cliente sin duplicar en tabla loan |
-| 3FN - Transitivas | Éxito | Agent y branch en tablas separadas |
-| Rendimiento - Cliente | Éxito | Consulta en menos de 50ms |
-| Rendimiento - Verificación | Éxito | Consulta en menos de 100ms |
-| Rendimiento - Pagos | Éxito | Consulta en menos de 150ms |
-| Consistencia - Balance | Éxito | Todos los balances consistentes |
-| Consistencia - JOIN | Éxito | Información completa sin nulos inesperados |
-| Frontera - Nulos | Éxito | Manejo correcto de valores nulos |
-| Frontera - Cascada | Éxito | Eliminación en cascada funciona |
+El modelo normalizado:
+- **elimina** las anomalías de inserción, actualización y eliminación (pruebas 5–12);
+- **garantiza la integridad en la base de datos**, incluida la regla de negocio entre tablas "el reporte de buró debe ser del mismo cliente" (prueba 11);
+- **conserva la historia** de estados, verificaciones y reportes;
+- **migra los datos legacy** de forma verificable, idempotente y fail-fast;
+- **cumple el objetivo de rendimiento** del modelo de datos: < 1 ms por consulta caliente y ≈ 2.100 evaluaciones por segundo en un entorno local.

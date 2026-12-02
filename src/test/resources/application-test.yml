@@ -1,0 +1,16 @@
+# Pruebas sin Docker: H2 en modo PostgreSQL ejecuta las MISMAS migraciones
+# Flyway y Hibernate valida las entidades contra ese esquema.
+# PostgresContainerIT repite las verificaciones clave en PostgreSQL real
+# cuando hay Docker disponible.
+spring:
+  datasource:
+    url: jdbc:h2:mem:loans;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+  jpa:
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.H2Dialect

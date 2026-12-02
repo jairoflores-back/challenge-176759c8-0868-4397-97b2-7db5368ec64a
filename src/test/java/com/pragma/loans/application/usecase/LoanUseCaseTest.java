@@ -1,195 +1,208 @@
 package com.pragma.loans.application.usecase;
 
-
-
-import com.pragma.loans.domain.model.RiskReport;
-import com.pragma.loans.domain.model.FraudCheck;
+import com.pragma.loans.domain.exception.BusinessRuleException;
 import com.pragma.loans.domain.model.Customer;
+import com.pragma.loans.domain.model.DocumentType;
+import com.pragma.loans.domain.model.EmploymentType;
+import com.pragma.loans.domain.model.FinancialProfile;
+import com.pragma.loans.domain.model.FraudCheck;
+import com.pragma.loans.domain.model.FraudResult;
 import com.pragma.loans.domain.model.Loan;
+import com.pragma.loans.domain.model.LoanStatus;
+import com.pragma.loans.domain.model.LoanStatusChange;
+import com.pragma.loans.domain.model.Payment;
+import com.pragma.loans.domain.model.RiskReport;
+import com.pragma.loans.domain.ports.CreditBureauPort;
+import com.pragma.loans.domain.ports.CustomerRepositoryPort;
+import com.pragma.loans.domain.ports.FraudCheckRepositoryPort;
+import com.pragma.loans.domain.ports.FraudEnginePort;
 import com.pragma.loans.domain.ports.LoanRepositoryPort;
+import com.pragma.loans.domain.ports.PaymentRepositoryPort;
+import com.pragma.loans.domain.ports.RiskReportRepositoryPort;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Optional;
-import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("Pruebas unitarias para LoanUseCase")
 class LoanUseCaseTest {
 
+    private static final Instant NOW = Instant.parse("2026-03-01T12:00:00Z");
+
     @Mock
-    private LoanRepositoryPort loanRepositoryPort;
+    private LoanRepositoryPort loanRepository;
+    @Mock
+    private CustomerRepositoryPort customerRepository;
+    @Mock
+    private PaymentRepositoryPort paymentRepository;
+    @Mock
+    private FraudCheckRepositoryPort fraudCheckRepository;
+    @Mock
+    private RiskReportRepositoryPort riskReportRepository;
+    @Mock
+    private FraudEnginePort fraudEngine;
+    @Mock
+    private CreditBureauPort creditBureau;
 
-    @InjectMocks
-    private LoanUseCase loanUseCase;
-
-    private Loan loanSample;
-    private Customer customerSample;
-    private UUID loanId;
+    private LoanUseCase useCase;
+    private Customer customer;
 
     @BeforeEach
     void setUp() {
-        loanId = UUID.randomUUID();
-        customerSample = new Customer(
-            UUID.randomUUID(),
-            "Juan",
-            "Pérez",
-            "juan.perez@email.com",
-            "CC",
-            "12345678",
-            650,
-            50000.00,
-            LocalDate.of(1990, 5, 15),
-            "activo"
-        );
+        useCase = new LoanUseCase(loanRepository, customerRepository, paymentRepository, fraudCheckRepository,
+                riskReportRepository, fraudEngine, creditBureau, Clock.fixed(NOW, ZoneOffset.UTC));
+        customer = new Customer(10L, DocumentType.CC, "1020304050", "Ana", "Martínez", "ana@correo.com",
+                "3001234567", null,
+                new FinancialProfile(EmploymentType.EMPLOYED, "Pragma", "Dev", 3,
+                        new BigDecimal("8000000"), new BigDecimal("3000000")),
+                NOW.minus(Duration.ofDays(400)));
+    }
 
-        loanSample = new Loan(
-            loanId,
-            customerSample.id(),
-            new BigDecimal("100000.00"),
-            "en_revision",
-            12,
-            new BigDecimal("8.5"),
-            LocalDate.now(),
-            LocalDate.now().plusMonths(12),
-            new BigDecimal("100000.00"),
-            null,
-            null
-        );
+    private Loan pendingLoan() {
+        return new Loan(1L, 10L, null, null, new BigDecimal("10000000.00"), 24, new BigDecimal("0.1800"),
+                "Vehículo", LoanStatus.PENDING, NOW.minus(Duration.ofHours(1)), null, null, 0L);
+    }
+
+    private RiskReport report(int score, Instant reportedAt) {
+        return new RiskReport(77L, 10L, "DATACREDITO", "REF-1", score, "ok", reportedAt);
+    }
+
+    private void stubEvaluation(Loan loan, FraudResult fraudResult) {
+        when(loanRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(loan));
+        when(customerRepository.findById(10L)).thenReturn(Optional.of(customer));
+        when(fraudEngine.evaluate(any(), any(), any()))
+                .thenReturn(new FraudCheck(null, 1L, fraudResult, 10, "NONE", "test", NOW));
+        when(fraudCheckRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(loanRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentRepository.sumCompletedPrincipalByLoanId(1L)).thenReturn(BigDecimal.ZERO);
     }
 
     @Test
-    @DisplayName("Crear préstamo exitosamente cuando el cliente existe y tiene score válido")
-    void createLoan_WhenCustomerExistsAndHasValidScore_ShouldCreateLoan() {
-        when(loanRepositoryPort.save(any(Loan.class))).thenReturn(loanSample);
+    void reusesValidBureauReportInsteadOfQueryingAgain() {
+        stubEvaluation(pendingLoan(), FraudResult.APPROVED);
+        when(riskReportRepository.findLatestByCustomerId(10L))
+                .thenReturn(Optional.of(report(760, NOW.minus(Duration.ofDays(5)))));
 
-        Loan createdLoan = loanUseCase.createLoan(loanSample);
+        LoanDetails details = useCase.evaluate(1L);
 
-        assertNotNull(createdLoan, "El préstamo creado no debe ser nulo");
-        assertEquals(loanId, createdLoan.id(), "El ID del préstamo debe coincidir");
-        assertEquals("en_revision", createdLoan.status(), "El estado inicial debe ser en_revision");
-        assertEquals(new BigDecimal("100000.00"), createdLoan.principalAmount(), "El monto debe ser el mismo");
-        verify(loanRepositoryPort, times(1)).save(any(Loan.class));
+        verify(creditBureau, never()).requestReport(any());
+        assertThat(details.loan().status()).isEqualTo(LoanStatus.APPROVED);
+        assertThat(details.loan().riskReportId()).isEqualTo(77L);
     }
 
     @Test
-    @DisplayName("Buscar préstamo por ID existente debe retornar el préstamo")
-    void findById_WhenLoanExists_ShouldReturnLoan() {
-        when(loanRepositoryPort.findById(loanId)).thenReturn(Optional.of(loanSample));
+    void queriesBureauWhenLatestReportExpired() {
+        stubEvaluation(pendingLoan(), FraudResult.APPROVED);
+        when(riskReportRepository.findLatestByCustomerId(10L))
+                .thenReturn(Optional.of(report(760, NOW.minus(Duration.ofDays(31)))));
+        RiskReport fresh = report(720, NOW);
+        when(creditBureau.requestReport(customer)).thenReturn(fresh);
+        when(riskReportRepository.save(fresh)).thenReturn(fresh);
 
-        Optional<Loan> foundLoan = loanUseCase.findById(loanId);
+        useCase.evaluate(1L);
 
-        assertTrue(foundLoan.isPresent(), "Debe encontrar el préstamo");
-        assertEquals(loanId, foundLoan.get().id(), "El ID debe coincidir");
-        verify(loanRepositoryPort, times(1)).findById(loanId);
+        verify(creditBureau).requestReport(customer);
     }
 
     @Test
-    @DisplayName("Buscar préstamo por ID inexistente debe retornar vacío")
-    void findById_WhenLoanDoesNotExist_ShouldReturnEmpty() {
-        UUID nonExistentId = UUID.randomUUID();
-        when(loanRepositoryPort.findById(nonExistentId)).thenReturn(Optional.empty());
+    void fraudRejectionRejectsTheLoanAndRecordsHistory() {
+        stubEvaluation(pendingLoan(), FraudResult.REJECTED);
+        when(riskReportRepository.findLatestByCustomerId(10L)).thenReturn(Optional.of(report(760, NOW)));
 
-        Optional<Loan> foundLoan = loanUseCase.findById(nonExistentId);
+        LoanDetails details = useCase.evaluate(1L);
 
-        assertTrue(foundLoan.isEmpty(), "No debe encontrar ningún préstamo");
-        verify(loanRepositoryPort, times(1)).findById(nonExistentId);
+        assertThat(details.loan().status()).isEqualTo(LoanStatus.REJECTED);
+        ArgumentCaptor<LoanStatusChange> change = ArgumentCaptor.forClass(LoanStatusChange.class);
+        verify(loanRepository).recordStatusChange(change.capture());
+        assertThat(change.getValue().fromStatus()).isEqualTo(LoanStatus.PENDING);
+        assertThat(change.getValue().toStatus()).isEqualTo(LoanStatus.REJECTED);
     }
 
     @Test
-    @DisplayName("Actualizar estado del préstamo correctamente")
-    void updateLoanStatus_ShouldUpdateStatus() {
-        String newStatus = "aprobado";
-        when(loanRepositoryPort.findById(loanId)).thenReturn(Optional.of(loanSample));
-        when(loanRepositoryPort.save(any(Loan.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    void highBureauRiskRejectsTheLoan() {
+        stubEvaluation(pendingLoan(), FraudResult.APPROVED);
+        when(riskReportRepository.findLatestByCustomerId(10L)).thenReturn(Optional.of(report(520, NOW)));
 
-        Optional<Loan> updatedLoan = loanUseCase.updateLoanStatus(loanId, newStatus);
-
-        assertTrue(updatedLoan.isPresent(), "El préstamo debe existir");
-        assertEquals(newStatus, updatedLoan.get().status(), "El estado debe haber cambiado");
-        verify(loanRepositoryPort, times(1)).save(any(Loan.class));
+        assertThat(useCase.evaluate(1L).loan().status()).isEqualTo(LoanStatus.REJECTED);
     }
 
     @Test
-    @DisplayName("Calcular saldo pendiente con pagos realizados correctamente")
-    void calculateOutstandingBalance_WhenPaymentsMade_ShouldComputeCorrectly() {
-        Loan loanWithPayments = new Loan(
-            loanId,
-            customerSample.id(),
-            new BigDecimal("100000.00"),
-            "aprobado",
-            12,
-            new BigDecimal("8.5"),
-            LocalDate.now(),
-            LocalDate.now().plusMonths(12),
-            new BigDecimal("85000.00"),
-            null,
-            null
-        );
+    void manualReviewFromFraudEngineSendsLoanToReview() {
+        stubEvaluation(pendingLoan(), FraudResult.MANUAL_REVIEW);
+        when(riskReportRepository.findLatestByCustomerId(10L)).thenReturn(Optional.of(report(760, NOW)));
 
-        BigDecimal outstanding = loanUseCase.calculateOutstandingBalance(loanWithPayments);
-
-        assertEquals(0, new BigDecimal("85000.00").compareTo(outstanding),
-            "El saldo pendiente debe ser 85000.00");
+        assertThat(useCase.evaluate(1L).loan().status()).isEqualTo(LoanStatus.UNDER_REVIEW);
     }
 
     @Test
-    @DisplayName("Verificar que el préstamo requiere normalización de datos")
-    void loanModel_ShouldSupportNormalization() {
-        assertNotNull(loanSample.id(), "El ID es obligatorio para la normalización");
-        assertNotNull(loanSample.customerId(), "El customerId es obligatorio para la relación");
-        assertNotNull(loanSample.status(), "El status es obligatorio para el control");
+    void cannotEvaluateLoanTwice() {
+        Loan approved = pendingLoan().transitionTo(LoanStatus.APPROVED, NOW);
+        when(loanRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(approved));
 
-        Loan normalizedLoan = loanSample.withStatus("aprobado");
-        assertEquals("aprobado", normalizedLoan.status(), "El estado debe actualizarse");
-        assertEquals(loanSample.id(), normalizedLoan.id(), "El ID no debe cambiar");
-
-        assertDoesNotThrow(() -> {
-            loanSample.withFraudCheckId(UUID.randomUUID());
-        }, "Debe soportar asociación con verificación de fraude");
-
-        assertDoesNotThrow(() -> {
-            loanSample.withRiskReportId(UUID.randomUUID());
-        }, "Debe soportar asociación con reporte de riesgo");
+        assertThatThrownBy(() -> useCase.evaluate(1L)).isInstanceOf(BusinessRuleException.class);
     }
 
     @Test
-    @DisplayName("Validar que el modelo soporta consultas por diferentes criterios")
-    void findLoansByStatus_ShouldSupportQueryByStatus() {
-        when(loanRepositoryPort.findByStatus("en_revision")).thenReturn(java.util.List.of(loanSample));
+    void paymentCoversInterestFirstThenPrincipal() {
+        Loan disbursed = new Loan(1L, 10L, null, 77L, new BigDecimal("10000.00"), 12, new BigDecimal("0.1200"),
+                "x", LoanStatus.DISBURSED, NOW, NOW, NOW, 3L);
+        when(loanRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(disbursed));
+        when(paymentRepository.sumCompletedPrincipalByLoanId(1L)).thenReturn(BigDecimal.ZERO);
+        when(fraudCheckRepository.findLatestByLoanId(1L)).thenReturn(Optional.empty());
+        when(riskReportRepository.findById(77L)).thenReturn(Optional.empty());
 
-        var loans = loanUseCase.findLoansByStatus("en_revision");
+        LoanDetails details = useCase.registerPayment(1L, new BigDecimal("888.49"), LocalDate.of(2026, 3, 1));
 
-        assertFalse(loans.isEmpty(), "Debe retornar préstamos en revisión");
-        assertEquals("en_revision", loans.get(0).status(), "Todos deben estar en revisión");
-        verify(loanRepositoryPort, times(1)).findByStatus("en_revision");
+        ArgumentCaptor<Payment> payment = ArgumentCaptor.forClass(Payment.class);
+        verify(paymentRepository).save(payment.capture());
+        // interés del periodo: 10.000 x 1% = 100,00
+        assertThat(payment.getValue().interestPortion()).isEqualByComparingTo("100.00");
+        assertThat(payment.getValue().principalPortion()).isEqualByComparingTo("788.49");
+        assertThat(details.outstandingPrincipal()).isEqualByComparingTo("9211.51");
     }
 
     @Test
-    @DisplayName("Validar integridad referencial del modelo normalizado")
-    void validateReferentialIntegrity_ShouldWorkWithRelatedEntities() {
-        UUID customerId = loanSample.customerId();
-        assertNotNull(customerId, "El customerId es la clave foránea hacia customer");
+    void finalPaymentMarksLoanPaidOff() {
+        Loan disbursed = new Loan(1L, 10L, null, null, new BigDecimal("1000.00"), 12, new BigDecimal("0.1200"),
+                "x", LoanStatus.DISBURSED, NOW, NOW, NOW, 3L);
+        when(loanRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(disbursed));
+        when(paymentRepository.sumCompletedPrincipalByLoanId(1L)).thenReturn(new BigDecimal("900.00"));
+        when(loanRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(fraudCheckRepository.findLatestByLoanId(1L)).thenReturn(Optional.empty());
 
-        assertDoesNotThrow(() -> {
-            Loan linkedLoan = loanSample.withFraudCheckId(UUID.randomUUID());
-            assertNotNull(linkedLoan.fraudCheckId(), "Debe soportar link a FraudCheck");
-        }, "El modelo debe soportar la relación con FraudCheck");
+        // saldo 100,00 + interés 1,00
+        LoanDetails details = useCase.registerPayment(1L, new BigDecimal("101.00"), LocalDate.of(2026, 3, 1));
 
-        assertDoesNotThrow(() -> {
-            Loan linkedLoan = loanSample.withRiskReportId(UUID.randomUUID());
-            assertNotNull(linkedLoan.riskReportId(), "Debe soportar link a RiskReport");
-        }, "El modelo debe soportar la relación con RiskReport");
+        assertThat(details.outstandingPrincipal()).isEqualByComparingTo("0");
+        assertThat(details.loan().status()).isEqualTo(LoanStatus.PAID_OFF);
+    }
+
+    @Test
+    void overpaymentIsRejected() {
+        Loan disbursed = new Loan(1L, 10L, null, null, new BigDecimal("1000.00"), 12, new BigDecimal("0.1200"),
+                "x", LoanStatus.DISBURSED, NOW, NOW, NOW, 3L);
+        when(loanRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(disbursed));
+        when(paymentRepository.sumCompletedPrincipalByLoanId(1L)).thenReturn(new BigDecimal("900.00"));
+
+        assertThatThrownBy(() -> useCase.registerPayment(1L, new BigDecimal("101.01"), LocalDate.of(2026, 3, 1)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("101.00");
     }
 }

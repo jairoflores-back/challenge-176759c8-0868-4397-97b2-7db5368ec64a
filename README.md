@@ -135,3 +135,20 @@ mvn clean compile
 ---
 
 *Reto generado automaticamente por Challenge Generator - Pragma*
+
+---
+
+## Solución
+
+| Fase | Documento | Implementación |
+|---|---|---|
+| 1. Análisis del modelo actual | [`docs/modelo_actual.md`](docs/modelo_actual.md) | `V1__legacy_loan_application.sql` |
+| 2. Diseño del modelo normalizado | [`docs/modelo_normalizado.md`](docs/modelo_normalizado.md) | `V2__normalized_schema.sql`, `V3__reference_data.sql` |
+| 3. Implementación y validación | [`docs/validacion.md`](docs/validacion.md) | `V4__migrate_legacy_data.sql`, `src/`, `scripts/` |
+| Dimensiones evaluadas | [`docs/dimensiones_evaluadas.md`](docs/dimensiones_evaluadas.md) | |
+
+```bash
+mvn clean compile          # verificación del reto
+mvn test                   # 45 pruebas (las de PostgreSQL real requieren Docker)
+docker compose up -d && mvn spring-boot:run   # API en http://localhost:8080/api
+```
